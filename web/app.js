@@ -215,33 +215,79 @@ async function fetchBoard(force = false) {
 }
 
 // ---- open tier ------------------------------------------------------------------------------
+// Tapping a tier's letter opens it just enough to show all its books wrapped onto lines, at full
+// size. A tier whose books fit on one line doesn't open. If the open tier doesn't fit beside the
+// other tiers at full height, they shrink to strips; only if it still doesn't fit do its covers shrink.
+const STRIP = 30;
+
+function bookSize() {
+  // The normal cover size, from a probe styled like a tier-row book.
+  const probe = document.createElement("div");
+  probe.className = "book";
+  probe.style.visibility = "hidden";
+  probe.style.position = "absolute";
+  document.body.append(probe);
+  const r = probe.getBoundingClientRect();
+  probe.remove();
+  return { w: r.width || 60, h: r.height || 90 };
+}
+
 function layoutTiers() {
-  for (const row of tiersEl.children) {
-    row.classList.toggle("expanded", row.dataset.tier === openTier);
-    row.classList.toggle("collapsed", openTier != null && row.dataset.tier !== openTier);
-  }
   counts();
   fitOpenTier();
 }
 
-// The open tier shows every book at once: shrink the covers until they all fit its space.
-function fitOpenTier() {
-  const row = openTier && tiersEl.querySelector(`.tier[data-tier="${openTier}"]`);
-  if (!row) return;
-  const c = row.querySelector(".books"), cs = getComputedStyle(c);
+// Lines of books (and the resulting height) a tier needs at cover width w.
+function measure(c, w, h) {
+  const cs = getComputedStyle(c);
   const gap = parseFloat(cs.columnGap) || 4;
-  const W = c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  const H = c.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-  const n = Math.max(c.children.length, 1);
-  const maxW = Math.floor((tiersEl.querySelector(".tier:not(.expanded):not(.collapsed) .book, .pool .book")
-    ?.getBoundingClientRect().width) || 64);
-  let w = Math.max(maxW, 20);
-  for (; w > 14; w--) {
-    const cols = Math.max(1, Math.floor((W + gap) / (w + gap)));
-    if (Math.ceil(n / cols) * (w * 1.5 + gap) - gap <= H) break;
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const cols = Math.max(1, Math.floor((c.clientWidth - padX + gap) / (w + gap)));
+  const lines = Math.ceil(Math.max(c.children.length, 1) / cols);
+  return { lines, height: lines * (h + gap) - gap + padY };
+}
+
+function fitOpenTier() {
+  const rows = [...tiersEl.children];
+  for (const row of rows) {
+    row.classList.remove("expanded", "collapsed");
+    row.style.height = "";
+    row.querySelector(".books").style.removeProperty("--bw");
+    row.querySelector(".books").style.removeProperty("--bh");
   }
-  c.style.setProperty("--bw", `${w}px`);
-  c.style.setProperty("--bh", `${Math.floor(w * 1.5)}px`);
+  const row = openTier && rows.find((r) => r.dataset.tier === openTier);
+  if (!row) { openTier = null; return; }
+  const c = row.querySelector(".books");
+  const { w, h } = bookSize();
+  const full = measure(c, w, h);
+  if (full.lines <= 1) { openTier = null; return; }  // nothing hidden: nothing to open
+
+  // Room for the tiers: the screen minus the header and (on your own board) one line of tray.
+  const tray = $("tray");
+  const trayMin = tray.hidden ? 0 : Math.round(h * 0.6) + 30;  // tray head + a peek of its first line
+  const room = document.body.clientHeight - document.querySelector(".top").offsetHeight - trayMin - 6;
+  const rowGap = parseFloat(getComputedStyle(tiersEl).rowGap) || 3;
+  const others = rows.length - 1;
+  const normalRow = row.offsetHeight;  // still at its normal height here
+
+  row.classList.add("expanded");
+  let space = room - others * (normalRow + rowGap);
+  if (full.height > space) {
+    for (const r of rows) if (r !== row) r.classList.add("collapsed");
+    space = room - others * (STRIP + rowGap);
+  }
+  let cw = w, ch = h, need = full.height;
+  if (need > space) {  // even with the others as strips: shrink the covers until every book fits
+    for (cw = Math.floor(w) - 1; cw > 14; cw--) {
+      ch = Math.floor(cw * 1.5);
+      need = measure(c, cw, ch).height;
+      if (need <= space) break;
+    }
+  }
+  c.style.setProperty("--bw", `${cw}px`);
+  c.style.setProperty("--bh", `${ch}px`);
+  row.style.height = `${Math.ceil(Math.min(need, Math.max(space, need)))}px`;
 }
 window.addEventListener("resize", fitOpenTier);
 

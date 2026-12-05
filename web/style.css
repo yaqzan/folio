@@ -47,10 +47,7 @@ body {
 .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .status.bad { color: #ff9a9a; }
 
-.tiers {
-  flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px;
-  height: calc(5 * (var(--h) + 2 * var(--gap)) + 12px);
-}
+.tiers { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
 .tier { display: flex; background: var(--panel); border-radius: 6px; overflow: hidden; height: calc(var(--h) + 2 * var(--gap)); }
 .tier .label {
   flex: 0 0 40px; display: grid; place-items: center;
@@ -60,12 +57,13 @@ body {
 .tier .label { cursor: pointer; user-select: none; -webkit-user-select: none; }
 .tier .count { display: none; align-self: center; padding-left: 10px; font-size: 12px; color: var(--muted); }
 
-/* One tier open: it takes the space, the others shrink to thin strips (still drop targets). */
+/* One tier open: as tall as its wrapped books need (app.js sets the height). The others shrink
+   to thin strips only when it wouldn't fit beside them; strips stay drop targets. */
 .tier.collapsed { height: 30px; flex: none; }
 .tier.collapsed .label { font-size: 15px; }
 .tier.collapsed .books { display: none; }
 .tier.collapsed .count { display: block; }
-.tier.expanded { height: auto; flex: 1 1 auto; min-height: 0; }
+.tier.expanded { flex: none; }
 .tier.expanded .books { flex-wrap: wrap; align-content: flex-start; overflow: hidden; touch-action: none; }
 .tier.expanded .book { flex-basis: var(--bw); width: var(--bw); height: var(--bh); }
 

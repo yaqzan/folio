@@ -7,6 +7,8 @@ people release NAME [--apply]   unlock a name from its device (a lost or reset p
 import FILE --person NAME [--apply]   add books to one person's tray, one per line: "Title | Author",
                         "Title by Author", "Title - Author" or just "Title". Dry run unless --apply.
                         Their existing books (and tiers) are never touched.
+remove FILE --person NAME [--apply]   take the listed books off one person's board (same line
+                        format as import). Dry run unless --apply; their board is snapshotted first.
 covers [--retry|--refetch]  look up covers for books never looked up (--retry: every book still
                         without one; --refetch --apply: every book not set by hand, old files kept)
 cover ID URL|OLID       set a book's cover by hand (image URL or Open Library cover id); never overwritten
@@ -68,6 +70,24 @@ def cmd_import(a) -> int:
     if added and not a.no_covers:
         print("looking up covers...")
         return cmd_covers(argparse.Namespace(retry=False))
+    return 0
+
+
+def cmd_remove(a) -> int:
+    books = [b for b in (parse_line(l) for l in Path(a.file).read_text(encoding="utf-8-sig").splitlines()) if b]
+    conn = store.connect()
+    if a.person not in [x["name"] for x in store.people(conn)]:
+        print(f"no one called {a.person}", file=sys.stderr)
+        return 1
+    if not a.apply:
+        for t, au in books:
+            row = conn.execute("SELECT r.tier_id FROM book b JOIN rank r ON r.book_id=b.id AND r.person=? "
+                               "WHERE b.match_key=?", (a.person, store.match_key(t, au))).fetchone()
+            print(f"  {t}: " + (f"on their board ({row[0] or 'tray'})" if row else "not on their board"))
+        print("Dry run: add --apply.")
+        return 0
+    removed, missing = store.remove_books(conn, a.person, books)
+    print(f"{a.person}: removed {len(removed)}" + (f"; not on their board: {', '.join(missing)}" if missing else ""))
     return 0
 
 
@@ -174,6 +194,8 @@ def main() -> int:
     s = sub.add_parser("import"); s.add_argument("file"); s.add_argument("--person", required=True)
     s.add_argument("--apply", action="store_true")
     s.add_argument("--no-covers", action="store_true"); s.set_defaults(fn=cmd_import)
+    s = sub.add_parser("remove"); s.add_argument("file"); s.add_argument("--person", required=True)
+    s.add_argument("--apply", action="store_true"); s.set_defaults(fn=cmd_remove)
     s = sub.add_parser("covers"); s.add_argument("--retry", action="store_true")
     s.add_argument("--refetch", action="store_true"); s.add_argument("--apply", action="store_true")
     s.set_defaults(fn=cmd_covers)

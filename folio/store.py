@@ -264,6 +264,30 @@ def add_books(conn, person: str, books: list[tuple[str, str]]) -> tuple[list[tup
     return added, held
 
 
+def remove_books(conn, person: str, books: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """Take books off one person's board (tier or tray). The board as it was is kept in `snapshot`
+    first, so a removal can be undone; the book row and its cover stay (others may rank it).
+    Returns (removed titles, titles they didn't have)."""
+    found, missing = [], []
+    for title, author in books:
+        row = conn.execute("SELECT b.id, b.title FROM book b JOIN rank r ON r.book_id=b.id AND r.person=? "
+                           "WHERE b.match_key=?", (person, match_key(title, author))).fetchone()
+        (found if row else missing).append(row if row else title)
+    if not found:
+        return [], missing
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("INSERT INTO snapshot(saved_at, rev, layout, person) VALUES (?,?,?,?)",
+                     (now(), rev(conn, person), json.dumps(layout(conn, person)), person))
+        conn.executemany("DELETE FROM rank WHERE person=? AND book_id=?", [(person, r[0]) for r in found])
+        _bump(conn, person)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return [r[1] for r in found], missing
+
+
 def layout(conn, person: str) -> dict[str, list[int]]:
     """{tier_id: [book ids in order], ..., 'pool': [...]} with every tier present."""
     out: dict[str, list[int]] = {r["id"]: [] for r in conn.execute("SELECT id FROM tier ORDER BY sort")}

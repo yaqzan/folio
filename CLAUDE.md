@@ -3,7 +3,8 @@
 Each person drags their own books into a tier list (S to D, plus an unranked tray). A phone picks
 who it is once; the menu shows everyone else's list, view only. Built for a phone: one screen; tier
 rows scroll sideways only (hold a placed book 1 s to drag it), the tray up and down only (a sideways
-swipe picks a book up); tap a book for its title; tap a tier label to open it. Stdlib Python
+swipe picks a book up); tap a book for its title; tap a tier label to open it just enough to show
+all its books (no-op if they fit on one line; other tiers become strips only if it wouldn't fit). Stdlib Python
 3.11 server + vanilla JS page, SQLite database. The owner's instance: https://folio.yaqzan.dev.
 
 **Public, plug-and-play repo.** The owner's list (`data/`), the database and covers (`folio/state/`)
@@ -17,6 +18,8 @@ domain or personal list in tracked files.
 - `py -3.11 -m folio import FILE --person NAME [--apply]`: add books to one person's tray, one per
   line (`Title | Author`, also `Title by Author`, `Title - Author`, bare `Title`). Dry run by default.
   Their existing books and tiers are never touched; a book someone else has is shared (one cover).
+- `py -3.11 -m folio remove FILE --person NAME [--apply]`: take books off one person's board (dry run
+  by default; their board is snapshotted first, the book row and cover stay).
 - `py -3.11 -m folio covers [--retry|--refetch]`: look up books never looked up (`--retry`: every
   one still without a cover; `--refetch --apply`: every book not set by hand;
   replaced files go to `folio/state/covers/replaced/`, never deleted). `cover ID URL|OLID`: the owner's pick, never replaced by a lookup.

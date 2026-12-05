@@ -2,6 +2,7 @@
 clobber a book, or touch someone else's board. claim locks a name to one device for good.
 Also the list parser (format edge cases)."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +89,21 @@ class SaveLayout(Base):
         self.assertEqual(store.layout(self.c, "Ana")["S"], [a, b, c])
         self.assertEqual(len(store.layout(self.c, "Ana")[store.POOL]), 1)
         self.assertEqual(len(store.layout(self.c, "Ben")[store.POOL]), 2)
+
+
+class Remove(Base):
+    def test_remove_takes_only_that_persons_rank_and_keeps_an_undo(self):
+        a, b, c = self.ids
+        store.save_layout(self.c, "Ana", store.rev(self.c, "Ana"), self.lay(S=[a, b], pool=[c]))
+        before = store.layout(self.c, "Ana")
+        removed, missing = store.remove_books(self.c, "Ana", [("Stoner", "John Williams"), ("Dune", "Frank Herbert")])
+        self.assertEqual((removed, missing), (["Stoner"], ["Dune"]))
+        self.assertEqual(store.layout(self.c, "Ana")["S"], [a])
+        self.assertIn(b, store.layout(self.c, "Ben")[store.POOL])  # Ben still has Stoner
+        snap = self.c.execute("SELECT layout FROM snapshot WHERE person='Ana' ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.assertEqual(json.loads(snap), before)
+        # the board saves cleanly without the removed book
+        store.save_layout(self.c, "Ana", store.rev(self.c, "Ana"), self.lay(S=[a], pool=[c]))
 
 
 class Claim(Base):
