@@ -3,10 +3,11 @@
 import FILE [--apply]   add books from a text file, one per line: "Title by Author", "Title - Author",
                         "Title | Author" or just "Title". Dry run unless --apply. Existing books (and
                         their tiers) are never touched; new ones land in the unranked tray.
-covers [--retry]        look up covers for books never looked up (--retry: every book still without one)
+covers [--retry|--refetch]  look up covers for books never looked up (--retry: every book still
+                        without one; --refetch --apply: every book not set by hand, old files kept)
 cover ID URL|OLID       set a book's cover by hand (image URL or Open Library cover id); never overwritten
 show                    print the board
-serve                   the site on 127.0.0.1:5008 (+ the tailnet address, where changes are made)
+serve                   the site on 127.0.0.1:5008
 """
 
 from __future__ import annotations
@@ -58,7 +59,13 @@ def cmd_import(a) -> int:
 
 
 def cmd_covers(a) -> int:
-    out = covers.fetch_missing(store.connect(), retry=a.retry)
+    refetch = getattr(a, "refetch", False)
+    if refetch and not getattr(a, "apply", False):
+        n = store.connect().execute("SELECT COUNT(*) FROM book WHERE cover_source IS NULL OR cover_source != 'manual'").fetchone()[0]
+        print(f"--refetch would look up {n} books again and replace a cover wherever a source answers "
+              f"(old files go to folio/state/covers/replaced/). Dry run: add --apply.")
+        return 0
+    out = covers.fetch_missing(store.connect(), retry=a.retry, refetch=refetch)
     print(f"looked up {out['looked_up']}, found {out['found']}, missing {len(out['missed'])}")
     return 1 if out["throttled"] else 0
 
@@ -86,7 +93,9 @@ def main() -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("import"); s.add_argument("file"); s.add_argument("--apply", action="store_true")
     s.add_argument("--no-covers", action="store_true"); s.set_defaults(fn=cmd_import)
-    s = sub.add_parser("covers"); s.add_argument("--retry", action="store_true"); s.set_defaults(fn=cmd_covers)
+    s = sub.add_parser("covers"); s.add_argument("--retry", action="store_true")
+    s.add_argument("--refetch", action="store_true"); s.add_argument("--apply", action="store_true")
+    s.set_defaults(fn=cmd_covers)
     s = sub.add_parser("cover"); s.add_argument("id", type=int); s.add_argument("url"); s.set_defaults(fn=cmd_cover)
     sub.add_parser("show").set_defaults(fn=cmd_show)
     sub.add_parser("serve").set_defaults(fn=lambda a: serve.serve() or 0)

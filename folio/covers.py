@@ -1,9 +1,13 @@
-"""Cover lookup: Open Library first (free, no key), Google Books as the fallback.
+"""Cover lookup: Apple Books search first, then Open Library, then Google Books. All free, no key.
+
+Apple comes first because it returns the English edition someone actually buys (Open Library's
+most-printed work can be a Chinese or Japanese printing).
 
 Images are downloaded once into state/covers/ and served from there, so the page never depends on
 either service being up. A book is looked up once; a miss is stamped (`cover_checked`) and only
 retried with --retry. A `manual` cover is the owner's choice and is never replaced.
-A 429 or 503 stops the whole run (cool down, try again later), never a quick retry loop.
+A 429 or 503 from a source skips that source for the rest of the run; when every source has
+throttled, the run stops (cool down for hours, never a quick retry loop).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from .store import now
 
 UA = "Folio/0.1 (personal book tier list)"
 PAUSE_S = 1.0  # between requests to the same service
+APPLE_PAUSE_S = 3.2  # Apple's search API allows about 20 calls a minute
 MIN_BYTES = 1500  # Open Library answers a missing size with a tiny placeholder; treat it as no cover
 
 
@@ -49,6 +54,32 @@ def _author_ok(wanted: str, found: list[str]) -> bool:
         return True
     w = _words(wanted)
     return any(w & _words(a) for a in found)
+
+
+def _squash(s: str) -> str:
+    s = "".join(c.lower() for c in s if c.isalnum() or c == " ").strip()
+    for art in ("the ", "a ", "an "):
+        if s.startswith(art):
+            s = s[len(art):]
+    return s.replace(" ", "")
+
+
+def apple(title: str, author: str) -> tuple[str, str] | None:
+    """Apple Books (iTunes Search API, media=ebook). A hit needs the title to match once squashed
+    ('Goodbye' = 'Good-Bye') and, with an author given, a shared name word."""
+    short = title.split(":")[0]
+    data = json.loads(_get("https://itunes.apple.com/search?" + urllib.parse.urlencode(
+        {"term": f"{short} {author}".strip(), "media": "ebook", "limit": "5"})))
+    time.sleep(APPLE_PAUSE_S - PAUSE_S)
+    want = _squash(short)
+    for r in data.get("results", []):
+        got = _squash(r.get("trackName", "").split(":")[0])
+        art = r.get("artworkUrl100") or ""
+        # Without an author, only an exact title counts ('Hunger' must not take 'The Hunger Games').
+        same = (want in got or got in want) if author else want == got
+        if art and want and got and same and _author_ok(author, [r.get("artistName", "")]):
+            return art.replace("100x100bb", "400x400bb"), str(r.get("trackId", ""))
+    return None
 
 
 def openlibrary(title: str, author: str) -> tuple[str, str] | None:
@@ -105,18 +136,26 @@ def _store(book_id: int, data: bytes) -> str:
     COVER_DIR.mkdir(parents=True, exist_ok=True)
     ext = "png" if data[:4] == b"\x89PNG" else "jpg"
     name = f"{book_id}-{hashlib.sha256(data).hexdigest()[:8]}.{ext}"
-    for old in COVER_DIR.glob(f"{book_id}-*"):
-        old.unlink()
+    if not (COVER_DIR / name).exists():
+        # A replaced cover is kept in replaced/, never deleted (refetch can swap a good one).
+        (COVER_DIR / "replaced").mkdir(exist_ok=True)
+        for old in COVER_DIR.glob(f"{book_id}-*"):
+            old.replace(COVER_DIR / "replaced" / old.name)
     (COVER_DIR / name).write_bytes(data)
     return name
 
 
+SOURCES = (("apple", apple), ("openlibrary", openlibrary), ("google", google))
+
+
 def fetch_one(conn, row, cooled: set[str] | None = None) -> str:
-    """Look up and store one book's cover. Returns the source used, or '' for a miss.
-    `cooled` holds sources that throttled this run: they are skipped, and a throttle from the
-    fallback (Google) only cools Google. Open Library throttling stops the run (Throttled)."""
+    """Look up and store one book's cover. Returns the source used, or '' for a miss (an existing
+    cover is kept on a miss). `cooled` holds sources that throttled this run: they are skipped.
+    Raises Throttled once every source has throttled."""
     cooled = cooled if cooled is not None else set()
-    for source, finder in (("openlibrary", openlibrary), ("google", google)):
+    if len(cooled) == len(SOURCES):
+        raise Throttled("every source")
+    for source, finder in SOURCES:
         if source in cooled:
             continue
         try:
@@ -127,8 +166,6 @@ def fetch_one(conn, row, cooled: set[str] | None = None) -> str:
             data = _get(hit[0])
             time.sleep(PAUSE_S)
         except Throttled:
-            if source == "openlibrary":
-                raise
             cooled.add(source)
             continue
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
@@ -146,9 +183,13 @@ def fetch_one(conn, row, cooled: set[str] | None = None) -> str:
     return ""
 
 
-def fetch_missing(conn, retry: bool = False, log=print) -> dict:
-    """Every book never looked up (or, with retry, every miss). Manual covers are never touched."""
-    sql = "SELECT * FROM book WHERE cover_file IS NULL" + ("" if retry else " AND cover_checked IS NULL")
+def fetch_missing(conn, retry: bool = False, refetch: bool = False, log=print) -> dict:
+    """Every book never looked up (retry: every miss; refetch: every book, to pick up a better
+    source). Manual covers are never touched."""
+    if refetch:
+        sql = "SELECT * FROM book WHERE cover_source IS NULL OR cover_source != 'manual'"
+    else:
+        sql = "SELECT * FROM book WHERE cover_file IS NULL" + ("" if retry else " AND cover_checked IS NULL")
     rows = conn.execute(sql + " ORDER BY id").fetchall()
     out = {"looked_up": 0, "found": 0, "missed": [], "throttled": None}
     cooled: set[str] = set()

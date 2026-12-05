@@ -6,23 +6,19 @@
 <meta name="theme-color" content="#16161d">
 <title>Folio</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=2">
+<link rel="stylesheet" href="/style.css?v=5">
 </head>
 <body>
 <header class="top">
   <h1>Folio</h1>
-  <span id="mode" class="mode" hidden>read only</span>
   <span id="status" class="status" aria-live="polite"></span>
 </header>
-<div id="hint" class="hint" hidden></div>
 <main id="tiers" class="tiers"></main>
 <section id="tray" class="tray" aria-label="Unranked books">
-  <button id="trayToggle" class="tray-head" type="button" aria-expanded="true">
-    <span>Unranked <span id="poolCount"></span></span><span class="chev" aria-hidden="true"></span>
-  </button>
+  <div class="tray-head">Unranked <span id="poolCount"></span></div>
   <div id="pool" class="books pool" data-tier="pool"></div>
+  <p id="empty" class="empty" hidden>No books yet.</p>
 </section>
-<p id="empty" class="empty" hidden>No books yet.</p>
-<script src="/app.js?v=2"></script>
+<script src="/app.js?v=5"></script>
 </body>
 </html>

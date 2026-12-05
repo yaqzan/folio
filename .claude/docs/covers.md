@@ -3,15 +3,19 @@
 - `data/books.txt` (gitignored) is the owner's list as imported, one `Title | Author` per line.
   When cleaning a pasted list: fix spelling of titles/authors (lookups need it), swap author-first
   lines, split merged lines, and tell the owner what changed.
-- Lookup order: Open Library `search.json?title=&author=` (most-printed work with a `cover_i`,
+- Lookup order: Apple Books (iTunes Search API, `media=ebook`, `400x400bb` artwork; ~20 calls a
+  minute, so 3.2 s between searches). It comes first because it returns the English edition (Open
+  Library's most-printed work gave a Chinese printing of a Dazai book, and missed several Penguin
+  and New Directions titles). A hit needs the squashed title to match ('Goodbye' = 'Good-Bye') and
+  a shared author word. Then Open Library `search.json?title=&author=` (most-printed work with a `cover_i`,
   `-L.jpg`); on a miss, retried with the title before any colon, then as a keyword search
   (`q=title author`: translations filed under the original title, e.g. 細雪); then Google Books
   `volumes?q=intitle:inauthor:` (thumbnail). Images under 1500 bytes are placeholders, not covers.
 - Open Library results are NOT re-checked against the author: the author is already a query
   filter, and it files Japanese authors under kanji (Soseki), which a name match would reject.
   Google results are checked (one shared name word).
-- Google Books without an API key 429s quickly from this machine. A 429 from Google only skips
-  Google for the rest of that run, and a miss is not stamped while a source was skipped, so the
+- Google Books without an API key 429s quickly from this machine. A 429 from any source skips it
+  for the rest of that run (the run stops once all three have throttled), and a miss is not stamped while a source was skipped, so the
   next plain `covers` run asks again. Wait hours before re-running after a throttle.
 - Cached file name is `<book id>-<sha8>.<ext>`; the page URL carries the sha8, so covers are
   served `immutable`.

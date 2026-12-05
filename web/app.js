@@ -1,14 +1,18 @@
 "use strict";
-// Folio: drag (or tap) books into tiers. Mouse drags after a small move; touch drags after a short
-// press, so a plain swipe still scrolls. Tap a book, then tap a tier, as the one-handed way.
+// Folio: drag (or tap) books into tiers. Every row scrolls sideways only, so on a phone:
+//   swipe sideways on a row  -> scroll it
+//   swipe up/down on a book  -> pick it up and drag it (to another tier, or back to the tray)
+//   press and hold a book    -> pick it up too
+//   tap a book               -> show its title and author over the cover; tap again to hide
+// The mouse drags after a small move; the wheel scrolls a row sideways.
 // Every change PUTs the whole layout with the revision it was made against (see store.save_layout).
 
 const $ = (id) => document.getElementById(id);
-const tiersEl = $("tiers"), poolEl = $("pool"), statusEl = $("status"), hintEl = $("hint");
-const LONG_PRESS_MS = 200, MOUSE_SLOP = 5, TOUCH_SLOP = 9, EDGE = 56;
+const tiersEl = $("tiers"), poolEl = $("pool"), statusEl = $("status");
+const LONG_PRESS_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
 
-let board = null, rev = 0, authed = false, byId = new Map();
-let selected = null;           // book id picked by a tap, waiting for a tier tap
+let board = null, rev = 0, byId = new Map();
+const shown = new Set();       // books showing their title overlay (kept across re-renders)
 let saving = false, pending = false, retryMs = 0, retryTimer = 0;
 let edits = 0, savedEdits = 0;  // local changes made / confirmed saved; unequal = unsaved work on screen
 
@@ -23,16 +27,23 @@ function bookEl(b) {
     img.src = b.cover; img.alt = b.title; img.loading = "lazy"; img.draggable = false;
     el.append(img);
   } else {
-    const t = document.createElement("div");
-    t.className = "text";
-    t.textContent = b.title;
-    if (b.author) { const s = document.createElement("small"); s.textContent = b.author; t.append(s); }
-    el.append(t);
+    el.classList.add("no-cover");
   }
+  // Title and author: always shown on a book without a cover, toggled by a tap on one with a cover.
+  const t = document.createElement("div");
+  t.className = "text";
+  t.textContent = b.title;
+  if (b.author) { const s = document.createElement("small"); s.textContent = b.author; t.append(s); }
+  el.append(t);
+  if (shown.has(b.id)) el.classList.add("show-info");
   return el;
 }
 
+function containers() { return [...document.querySelectorAll(".books[data-tier]")]; }
+
 function render() {
+  // Rebuilding the rows would snap every row back to its start, so keep each one's scroll.
+  const scroll = Object.fromEntries(containers().map((c) => [c.dataset.tier, c.scrollLeft]));
   tiersEl.replaceChildren();
   for (const t of board.tiers) {
     const row = document.createElement("div");
@@ -50,17 +61,18 @@ function render() {
     tiersEl.append(row);
   }
   poolEl.replaceChildren(...board.pool.map(bookEl));
-  $("poolCount").textContent = board.pool.length ? `(${board.pool.length})` : "";
+  for (const c of containers()) c.scrollLeft = scroll[c.dataset.tier] || 0;
+  counts();
   $("empty").hidden = byId.size > 0;
-  document.body.classList.toggle("editable", authed);
-  $("mode").hidden = authed;
-  if (selected != null) markSelected(selected);
+}
+
+function counts() {
+  $("poolCount").textContent = `(${poolEl.children.length})`;
 }
 
 function load(b) {
-  board = b; rev = b.rev; authed = !!b.authed;
+  board = b; rev = b.rev;
   byId = new Map([...b.tiers.flatMap((t) => t.books), ...b.pool].map((x) => [x.id, x]));
-  if (selected != null && !byId.has(selected)) selected = null;
   render();
 }
 
@@ -73,28 +85,27 @@ async function fetchBoard(force = false) {
   if (!r.ok) throw new Error(r.status);
   const b = await r.json();
   if (!force && (edits !== before || dirty() || drag)) return;  // a local move happened meanwhile: keep it
-  if (force) { savedEdits = edits; pending = false; clearTimeout(retryTimer); }
+  if (force) {
+    savedEdits = edits; pending = false; clearTimeout(retryTimer);
+    if (drag) endDrag(false);  // the board under the finger is being replaced: drop the drag
+  }
   load(b);
 }
 
 // ---- layout <-> DOM -------------------------------------------------------------------------
 function layoutFromDom() {
   const lay = {};
-  for (const c of document.querySelectorAll(".books[data-tier]")) {
-    lay[c.dataset.tier] = [...c.children].map((e) => Number(e.dataset.id));
-  }
+  for (const c of containers()) lay[c.dataset.tier] = [...c.children].map((e) => Number(e.dataset.id));
   return lay;
 }
 
-function applyLayout(lay) {
+function changed() {
+  // The DOM already shows the move; record it in the model without re-rendering (keeps scroll).
+  edits++;
+  const lay = layoutFromDom();
   for (const t of board.tiers) t.books = lay[t.id].map((id) => byId.get(id));
   board.pool = lay.pool.map((id) => byId.get(id));
-}
-
-function changed() {
-  edits++;
-  applyLayout(layoutFromDom());
-  render();
+  counts();
   save();
 }
 
@@ -122,7 +133,7 @@ async function save() {
       setStatus("Changed on another device, reloaded", true);
     } else if (!r.ok) {
       await fetchBoard(true);
-      setStatus(r.status === 403 ? "Read only here" : `Not saved (${body.error || r.status})`, true);
+      setStatus(`Not saved (${body.error || r.status})`, true);
     } else {
       rev = body.rev; retryMs = 0; savedEdits = sending;
       setStatus(dirty() ? "Saving..." : "Saved");
@@ -137,30 +148,11 @@ async function save() {
   }
 }
 
-// ---- tap to move ----------------------------------------------------------------------------
-function markSelected(id) {
-  document.querySelectorAll(".book.selected").forEach((e) => e.classList.remove("selected"));
+// ---- tap: title overlay --------------------------------------------------------------------
+function toggleInfo(id) {
+  if (shown.has(id)) shown.delete(id); else shown.add(id);
   const el = document.querySelector(`.book[data-id="${id}"]`);
-  if (el) el.classList.add("selected");
-  document.body.classList.toggle("targeting", id != null);
-  const b = byId.get(id);
-  hintEl.hidden = id == null;
-  if (b) hintEl.textContent = `${b.title}: tap a tier, or a book to put it before`;
-}
-
-function select(id) {
-  selected = selected === id ? null : id;
-  markSelected(selected);
-}
-
-// With a book already picked, tapping another book puts the picked one just before it.
-function tapBook(id, el) {
-  const picked = selected != null && selected !== id && document.querySelector(`.book[data-id="${selected}"]`);
-  if (!picked) { select(id); return; }
-  selected = null;
-  markSelected(null);
-  el.parentElement.insertBefore(picked, el);
-  changed();
+  if (el) el.classList.toggle("show-info", shown.has(id));
 }
 
 function containerAt(x, y) {
@@ -170,27 +162,19 @@ function containerAt(x, y) {
   return row ? row.querySelector(".books") : null;
 }
 
-document.addEventListener("click", (e) => {
-  if (!authed || selected == null || e.target.closest(".book") || e.target.closest("#trayToggle")) return;
-  const c = containerAt(e.clientX, e.clientY);
-  const el = document.querySelector(`.book[data-id="${selected}"]`);
-  selected = null;
-  if (c && el) { c.append(el); changed(); }
-  markSelected(null);
-});
-
 // ---- drag -----------------------------------------------------------------------------------
-let press = null;   // {el, id, x0, y0, touch, timer}
-let drag = null;    // {el, ghost, dx, dy, x, y, raf}
+let press = null;   // {el, id, x0, y0, touch, timer, moved}
+let drag = null;    // {el, ghost, dx, dy, x, y, raf, id, before, touchLive}
 
 function insertAt(container, x, y, el) {
-  // First sibling the pointer sits before: on an earlier line, or left of its middle on the same line.
-  // The tray is one horizontal line, so only x counts there.
-  const line = container === poolEl;
+  // Tier rows are one line: only x counts. The tray is two rows filled column by column, so a
+  // book comes after the pointer when its column is to the right, or it is lower in the same column.
+  const grid = container === poolEl;
   for (const c of container.children) {
     if (c === el) continue;
     const r = c.getBoundingClientRect();
-    if (line ? x < r.left + r.width / 2 : (y < r.top || (y <= r.bottom && x < r.left + r.width / 2))) {
+    const after = grid ? (x < r.left || (x <= r.right && y < r.top + r.height / 2)) : x < r.left + r.width / 2;
+    if (after) {
       if (c.previousElementSibling !== el) container.insertBefore(el, c);
       return;
     }
@@ -198,20 +182,19 @@ function insertAt(container, x, y, el) {
   if (container.lastElementChild !== el) container.append(el);
 }
 
-function startDrag() {
+function startDrag(x, y) {
   const el = press.el, r = el.getBoundingClientRect();
   const ghost = el.cloneNode(true);
-  ghost.classList.remove("selected");
   ghost.classList.add("ghost");
   ghost.style.width = `${r.width}px`; ghost.style.height = `${r.height}px`;
   document.body.append(ghost);
   el.classList.add("placeholder");
   document.body.classList.add("dragging");
-  drag = { el, ghost, dx: press.x0 - r.left, dy: press.y0 - r.top, x: press.x0, y: press.y0, raf: 0,
-           id: press.id, before: JSON.stringify(layoutFromDom()) };
-  if (selected != null) { selected = null; markSelected(null); }
+  drag = { el, ghost, dx: press.x0 - r.left, dy: press.y0 - r.top, x, y, raf: 0,
+           id: press.id, before: JSON.stringify(layoutFromDom()), touchLive: false };
+  clearTimeout(press.timer);
   if (press.touch && navigator.vibrate) navigator.vibrate(8);
-  moveDrag(press.x0, press.y0);
+  moveDrag(x, y);
   drag.raf = requestAnimationFrame(autoScroll);
 }
 
@@ -223,15 +206,15 @@ function moveDrag(x, y) {
 }
 
 function autoScroll() {
+  // Held near the left or right end of a row, that row scrolls so a far spot can be reached.
   if (!drag) return;
-  const { x, y } = drag, trayTop = $("tray").getBoundingClientRect().top;
-  if (y > trayTop) {
-    const r = poolEl.getBoundingClientRect();
-    if (x < r.left + EDGE) poolEl.scrollLeft -= 10;
-    else if (x > r.right - EDGE) poolEl.scrollLeft += 10;
-  } else if (y < EDGE) window.scrollBy(0, -12);
-  else if (y > trayTop - EDGE) window.scrollBy(0, 12);
-  moveDrag(x, y);
+  const c = containerAt(drag.x, drag.y);
+  if (c) {
+    const r = c.getBoundingClientRect();
+    if (drag.x < r.left + EDGE) c.scrollLeft -= SCROLL_STEP;
+    else if (drag.x > r.right - EDGE) c.scrollLeft += SCROLL_STEP;
+    moveDrag(drag.x, drag.y);
+  }
   drag.raf = requestAnimationFrame(autoScroll);
 }
 
@@ -242,8 +225,9 @@ function endDrag(commit) {
   document.body.classList.remove("dragging");
   const { id, before } = drag;
   drag = null;
-  if (commit && JSON.stringify(layoutFromDom()) !== before) changed();
-  else { render(); if (commit) select(id); }  // a press held in place is a slow tap
+  if (!commit) { render(); return; }
+  if (JSON.stringify(layoutFromDom()) !== before) changed();
+  else toggleInfo(id);  // picked up and put back where it was: a slow tap
 }
 
 function clearPress() {
@@ -253,31 +237,33 @@ function clearPress() {
 
 document.addEventListener("pointerdown", (e) => {
   const el = e.target.closest(".book");
-  if (!authed || !el || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+  if (!el || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
   const touch = e.pointerType !== "mouse";
   press = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, touch, timer: 0, moved: false };
-  if (touch) press.timer = setTimeout(() => { if (press && !press.moved) startDrag(); }, LONG_PRESS_MS);
+  if (touch) press.timer = setTimeout(() => { if (press && !press.moved) startDrag(press.x0, press.y0); }, LONG_PRESS_MS);
 });
 
 function pointerMove(x, y) {
   if (drag) { moveDrag(x, y); return; }
   if (!press) return;
-  const d = Math.hypot(x - press.x0, y - press.y0);
-  if (press.touch) { if (d > TOUCH_SLOP) { press.moved = true; clearPress(); } }  // a swipe: let it scroll
-  else if (d > MOUSE_SLOP) startDrag();
+  const dx = Math.abs(x - press.x0), dy = Math.abs(y - press.y0);
+  if (!press.touch) { if (Math.hypot(dx, dy) > MOUSE_SLOP) startDrag(x, y); return; }
+  if (dy > TOUCH_SLOP && dy > dx) startDrag(x, y);                    // up/down: pick it up
+  else if (dx > TOUCH_SLOP) { press.moved = true; clearPress(); }     // sideways: the row scrolls
 }
 
 function pointerUp() {
   if (drag) { clearPress(); endDrag(true); return; }
-  if (press && !press.moved) tapBook(press.id, press.el);
+  if (press && !press.moved) toggleInfo(press.id);
   clearPress();
 }
 
 document.addEventListener("pointermove", (e) => pointerMove(e.clientX, e.clientY));
 document.addEventListener("pointerup", pointerUp);
 document.addEventListener("pointercancel", () => {
-  // The browser took the gesture for a scroll. Mid-drag on touch, the touch events below carry on.
-  if (drag && !drag.touchLive) endDrag(true);
+  // The browser took the gesture (a sideways scroll): put the book back, no save, no overlay.
+  // Mid-drag on touch with touch events flowing, those carry on instead.
+  if (drag && !drag.touchLive) endDrag(false);
   else if (!drag) clearPress();
 });
 
@@ -285,22 +271,24 @@ document.addEventListener("pointercancel", () => {
 // events in case the browser has already cancelled the pointer stream.
 document.addEventListener("touchmove", (e) => {
   if (!drag) return;
-  e.preventDefault();
+  if (e.cancelable) e.preventDefault();
   drag.touchLive = true;
   const t = e.touches[0];
   moveDrag(t.clientX, t.clientY);
 }, { passive: false });
-document.addEventListener("touchend", () => { if (drag && drag.touchLive) endDrag(true); });
+document.addEventListener("touchend", () => { if (drag && drag.touchLive) { clearPress(); endDrag(true); } });
 document.addEventListener("contextmenu", (e) => { if (e.target.closest(".book")) e.preventDefault(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (drag) endDrag(false); if (selected != null) select(selected); }
+  if (e.key === "Escape" && drag) endDrag(false);
 });
 
-// ---- tray -----------------------------------------------------------------------------------
-$("trayToggle").addEventListener("click", () => {
-  const closed = document.body.classList.toggle("tray-closed");
-  $("trayToggle").setAttribute("aria-expanded", String(!closed));
-});
+// A mouse wheel scrolls the row under it sideways (the page itself never scrolls).
+document.addEventListener("wheel", (e) => {
+  const c = e.target.closest(".books");
+  if (!c || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  c.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false });
 
 // ---- boot -----------------------------------------------------------------------------------
 fetchBoard().catch(() => setStatus("Could not load the board", true));

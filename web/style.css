@@ -1,85 +1,85 @@
+/* One screen, no page scroll: the tier rows and the two-row tray each scroll sideways only.
+   Book height is sized so 5 tier rows + 2 tray rows + header fit the viewport. */
 :root {
   --bg: #16161d;
   --panel: #20202a;
   --line: #2e2e3a;
   --text: #ececf1;
   --muted: #9a9aab;
-  --w: 56px;
-  --h: 84px;
   --gap: 4px;
-  --tray-h: 136px;
+  --chrome: calc(136px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
+  --h: clamp(44px, calc((100vh - var(--chrome)) / 7), 132px);
+  --h: clamp(44px, calc((100dvh - var(--chrome)) / 7), 132px);
+  --w: calc(var(--h) * 2 / 3);
   color-scheme: dark;
 }
-@media (min-width: 700px) {
-  :root { --w: 72px; --h: 108px; --gap: 6px; --tray-h: 168px; }
-}
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overscroll-behavior: none; }
 body {
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  padding-bottom: calc(var(--tray-h) + 16px + env(safe-area-inset-bottom));
+  height: 100vh; height: 100dvh; overflow: hidden;
+  display: flex; flex-direction: column;
+  padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
   -webkit-tap-highlight-color: transparent;
 }
-body.tray-closed { padding-bottom: calc(48px + env(safe-area-inset-bottom)); }
 
-.top {
-  display: flex; align-items: baseline; gap: 10px;
-  padding: 12px 12px 8px; padding-top: max(12px, env(safe-area-inset-top));
-}
-.top h1 { margin: 0; font-size: 20px; letter-spacing: .02em; }
-.mode { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; }
+.top { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 8px 12px 6px; }
+.top h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
 .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .status.bad { color: #ff9a9a; }
 
-.hint {
-  position: sticky; top: 0; z-index: 5; margin: 0 8px 6px; padding: 8px 10px;
-  background: #2b2b3a; border-radius: 8px; font-size: 13px;
-}
-
-.tiers { display: flex; flex-direction: column; gap: 3px; padding: 0 8px; }
-.tier { display: flex; background: var(--panel); border-radius: 6px; overflow: hidden; min-height: calc(var(--h) + 2 * var(--gap)); }
+.tiers { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
+.tier { display: flex; background: var(--panel); border-radius: 6px; overflow: hidden; height: calc(var(--h) + 2 * var(--gap)); }
 .tier .label {
-  flex: 0 0 44px; display: grid; place-items: center;
+  flex: 0 0 40px; display: grid; place-items: center;
   font-weight: 700; font-size: 20px; color: #16161d;
 }
-@media (min-width: 700px) { .tier .label { flex-basis: 64px; font-size: 26px; } }
-.books { display: flex; flex-wrap: wrap; align-content: flex-start; gap: var(--gap); padding: var(--gap); flex: 1; min-width: 0; }
-.targeting .tier, .targeting .tray { outline: 2px dashed #6a6a85; outline-offset: -2px; cursor: pointer; }
+@media (min-width: 700px) { .tier .label { flex-basis: 60px; font-size: 26px; } }
+
+/* Every book container scrolls sideways only; a vertical swipe on a book starts a drag instead. */
+.books {
+  display: flex; flex-wrap: nowrap; gap: var(--gap); padding: var(--gap);
+  flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden;
+  touch-action: pan-x; overscroll-behavior-x: contain; scrollbar-width: thin;
+}
 
 .book {
   position: relative; flex: 0 0 var(--w); width: var(--w); height: var(--h);
-  border-radius: 3px; overflow: hidden; background: #33334a;
+  border-radius: 3px; overflow: hidden; background: #33334a; cursor: grab;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
-.editable .book { cursor: grab; }
 .book img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
 .book .text {
-  position: absolute; inset: 0; padding: 4px; font-size: 10px; line-height: 1.2;
-  display: flex; flex-direction: column; justify-content: center; text-align: center; overflow: hidden;
+  position: absolute; inset: 0; padding: 3px; font-size: 9px; line-height: 1.2; overflow: hidden;
+  display: none; flex-direction: column; justify-content: center; text-align: center;
+  background: rgba(16, 16, 22, .86); overflow-wrap: anywhere;
 }
+@media (min-width: 700px) { .book .text { font-size: 11px; } }
+.book.show-info .text, .book.no-cover .text { display: flex; }
+.book.no-cover .text { background: none; }
 .book .text small { color: var(--muted); margin-top: 3px; }
-.book.selected { outline: 3px solid #fff; outline-offset: -3px; }
 .book.placeholder { opacity: .25; }
 .ghost {
   position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none;
-  box-shadow: 0 8px 24px rgba(0,0,0,.6); transform-origin: center;
+  box-shadow: 0 8px 24px rgba(0,0,0,.6);
 }
 body.dragging, body.dragging * { cursor: grabbing !important; }
 
 .tray {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-  background: #1b1b24; border-top: 1px solid var(--line);
-  padding-bottom: env(safe-area-inset-bottom);
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  margin-top: 6px; background: #1b1b24; border-top: 1px solid var(--line);
 }
-.tray-head {
-  display: flex; justify-content: space-between; align-items: center; width: 100%;
-  background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; padding: 8px 12px 4px;
-}
-.chev::before { content: "\25BE"; }
-.tray-closed .chev::before { content: "\25B4"; }
+.tray-head { flex: none; font-size: 12px; color: var(--muted); padding: 4px 10px 0; }
+/* Two rows, filled top-then-bottom, column by column, scrolling sideways. */
 .pool {
-  flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; height: calc(var(--tray-h) - 32px);
-  align-items: flex-start; padding: 4px 8px 8px; overscroll-behavior-x: contain;
+  display: grid; grid-template-rows: repeat(2, var(--h)); grid-auto-flow: column;
+  grid-auto-columns: var(--w); align-content: start; padding: 4px 8px 6px;
 }
-.tray-closed .pool { display: none; }
-.empty { text-align: center; color: var(--muted); margin-top: 40px; }
+.empty { text-align: center; color: var(--muted); }
+
+/* Too short for everything at the smallest book size (a phone on its side): let the page scroll
+   up and down so the tray stays reachable. Rows still scroll sideways. */
+@media (max-height: 450px) {
+  body { height: auto; overflow: visible; }
+  .tray { flex: none; }
+}

@@ -1,63 +1,23 @@
-"""The server: web/, cover images and a small JSON API over the SQLite database.
+"""The server: web/, cover images and a small JSON API over the SQLite database, on 127.0.0.1.
 
-Access (same model as Arbiter and Spice, see .claude/docs/access.md): anyone can read; a write needs
-a tailnet peer, judged on the TCP socket address only, never a header. The public tunnel lands on
-loopback, so it is always read only. Binds loopback plus this machine's Tailscale IPv4, never 0.0.0.0.
+Open by the owner's choice (2026-12-05): anyone with the link can move books. Nothing can be lost:
+`store.save_layout` only accepts a complete layout made against the current revision, and the last
+500 layouts are kept in `snapshot` (see .claude/docs/access.md for how to roll one back).
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import mimetypes
-import os
 import re
-import shutil
-import subprocess
-import sys
-import threading
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from . import COVER_DIR, HOST, PORT, WEB_DIR, __version__, store
 
-TAILNET = ipaddress.ip_network("100.64.0.0/10")
 COVER_RE = re.compile(r"^/cover/(\d+)$")
 MAX_BODY = 1_000_000
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-TAILSCALE = shutil.which("tailscale") or ("C:/Program Files/Tailscale/tailscale.exe" if sys.platform == "win32" else "tailscale")
-
-
-def authorised(remote_addr: str) -> bool:
-    try:
-        return ipaddress.ip_address(remote_addr) in TAILNET
-    except ValueError:
-        return False
-
-
-def _tailscale(*args: str) -> str:
-    try:
-        return subprocess.run([TAILSCALE, *args], capture_output=True, text=True, timeout=10,
-                              creationflags=NO_WINDOW).stdout or ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def tailscale_ip() -> str:
-    ip = os.environ.get("FOLIO_TAILSCALE_IP", "").strip()
-    if ip:
-        return ip
-    lines = _tailscale("ip", "-4").strip().splitlines()
-    return lines[0].strip() if lines else ""
-
-
-def tailnet_url(ip: str) -> str:
-    try:
-        host = (json.loads(_tailscale("status", "--json") or "{}").get("Self", {}).get("DNSName") or "").rstrip(".")
-    except ValueError:
-        host = ""
-    return f"http://{host or ip}:{PORT}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,9 +40,6 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj) -> None:
         self._send(code, json.dumps(obj).encode(), "application/json; charset=utf-8")
 
-    def _authed(self) -> bool:
-        return authorised(self.client_address[0])
-
     # -- reads ---------------------------------------------------------------------------------
     def do_HEAD(self):
         self.do_GET()
@@ -93,12 +50,10 @@ class Handler(BaseHTTPRequestHandler):
             with closing(store.connect()) as c:
                 n = c.execute("SELECT COUNT(*) FROM book").fetchone()[0]
                 return self._json(200, {"ok": True, "version": __version__, "books": n,
-                                        "rev": store.rev(c), "authed": self._authed()})
+                                        "rev": store.rev(c)})
         if path == "/api/board":
             with closing(store.connect()) as c:
-                b = store.board(c)
-            b["authed"] = self._authed()
-            return self._json(200, b)
+                return self._json(200, store.board(c))
         m = COVER_RE.match(path)
         if m:
             return self._cover(int(m.group(1)))
@@ -130,8 +85,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if urlsplit(self.path).path != "/api/board":
             return self._json(404, {"error": "not found"})
-        if not self._authed():
-            return self._json(403, {"error": "read only"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n <= 0 or n > MAX_BODY:
@@ -159,23 +112,5 @@ class Handler(BaseHTTPRequestHandler):
 def serve() -> None:
     store.ensure_state()
     store.connect().close()  # create the schema before the first request
-    hosts = [HOST]
-    ts = tailscale_ip()
-    if ts and ts != HOST:
-        hosts.append(ts)
-    servers = []
-    for h in hosts:
-        try:
-            servers.append(ThreadingHTTPServer((h, PORT), Handler))
-            print(f"Folio on http://{h}:{PORT}" + ("   <- changes are made here" if h == ts else "   (read only)"), flush=True)
-        except OSError as e:
-            print(f"  could not bind {h}:{PORT}: {e}", flush=True)
-    if not servers:
-        raise SystemExit("no address could be bound")
-    if ts and len(servers) > 1:
-        print(f"  tailnet: {tailnet_url(ts)}", flush=True)
-    else:
-        print("  Tailscale not detected: the site is read only for everyone.", flush=True)
-    for s in servers[1:]:
-        threading.Thread(target=s.serve_forever, daemon=True).start()
-    servers[0].serve_forever()
+    print(f"Folio on http://{HOST}:{PORT}", flush=True)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

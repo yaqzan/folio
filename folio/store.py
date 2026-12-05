@@ -25,8 +25,8 @@ DEFAULT_TIERS = [
     ("B", "B", "#ffdf7f"),
     ("C", "C", "#bfff7f"),
     ("D", "D", "#7fbfff"),
-    ("F", "F", "#bf7fff"),
 ]
+RETIRED_TIERS = ("F",)  # dropped 2026-12-05 by the owner; any books in it go back to the tray
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS book (
@@ -88,8 +88,23 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         conn.executemany("INSERT INTO tier(id, label, color, sort) VALUES (?,?,?,?)",
                          [(i, label, color, n) for n, (i, label, color) in enumerate(DEFAULT_TIERS)])
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('rev', '0')")
+    _retire_tiers(conn)
     conn.commit()
     return conn
+
+
+def _retire_tiers(conn) -> None:
+    gone = [r[0] for r in conn.execute(
+        f"SELECT id FROM tier WHERE id IN ({','.join('?' * len(RETIRED_TIERS))})", RETIRED_TIERS)]
+    if not gone:
+        return
+    pos = conn.execute("SELECT COALESCE(MAX(pos), -1) FROM placement WHERE tier_id IS NULL").fetchone()[0]
+    for tier_id in gone:
+        for (book_id,) in conn.execute("SELECT book_id FROM placement WHERE tier_id=? ORDER BY pos", (tier_id,)).fetchall():
+            pos += 1
+            conn.execute("UPDATE placement SET tier_id=NULL, pos=? WHERE book_id=?", (pos, book_id))
+        conn.execute("DELETE FROM tier WHERE id=?", (tier_id,))
+    _bump(conn)
 
 
 def match_key(title: str, author: str) -> str:

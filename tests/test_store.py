@@ -22,7 +22,7 @@ class SaveLayout(unittest.TestCase):
         self.tmp.cleanup()
 
     def lay(self, **kw):
-        out = {t: [] for t in "SABCDF"}
+        out = {t: [] for t in "SABCD"}
         out[store.POOL] = []
         out.update(kw)
         return out
@@ -40,7 +40,7 @@ class SaveLayout(unittest.TestCase):
         r0 = store.rev(self.c)
         store.save_layout(self.c, r0, self.lay(S=[a], pool=[b, c]))
         with self.assertRaises(store.Conflict):
-            store.save_layout(self.c, r0, self.lay(F=[a, b, c]))
+            store.save_layout(self.c, r0, self.lay(D=[a, b, c]))
         self.assertEqual(store.layout(self.c)["S"], [a])
 
     def test_missing_duplicate_unknown_refused(self):
@@ -64,6 +64,25 @@ class SaveLayout(unittest.TestCase):
         lay = store.layout(self.c)
         self.assertEqual(lay["S"], [a, b, c])
         self.assertEqual(len(lay[store.POOL]), 1)
+
+
+class RetireTier(unittest.TestCase):
+    def test_books_in_a_retired_tier_go_to_the_tray(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.sqlite"
+            c = store.connect(path)
+            store.add_books(c, [("Kokoro", ""), ("Stoner", ""), ("Hunger", "")])
+            c.commit()
+            a, b, x = store.layout(c)[store.POOL]
+            c.execute("INSERT INTO tier(id, label, color, sort) VALUES ('F','F','#000',9)")
+            c.execute("UPDATE placement SET tier_id='F' WHERE book_id IN (?,?)", (a, b))
+            c.execute("UPDATE placement SET pos=0 WHERE book_id=?", (x,))
+            c.commit(); c.close()
+            c = store.connect(path)  # reconnecting runs the retirement
+            lay = store.layout(c)
+            c.close()
+        self.assertNotIn("F", lay)
+        self.assertEqual(sorted(lay[store.POOL]), sorted([a, b, x]))
 
 
 class ParseLine(unittest.TestCase):
