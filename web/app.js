@@ -167,6 +167,7 @@ async function loadCompare() {
     const a = document.createElement("div"); a.className = "author"; a.textContent = b.author;
     const pills = document.createElement("div");
     pills.className = "pills";
+    pills.style.gridTemplateRows = `repeat(${Math.min(b.ranks.length, 3)}, auto)`;
     for (const x of b.ranks) {
       const p = document.createElement("span");
       p.className = "pill" + (x.tier ? "" : " unranked") + (x.person === body.me ? " me" : "");
@@ -178,8 +179,8 @@ async function loadCompare() {
       p.title = x.tier ? `${x.person}: ${label[x.tier]}` : `${x.person}: not ranked yet`;
       pills.append(p);
     }
-    what.append(t, a, pills);
-    li.append(pic, what);
+    what.append(t, a);
+    li.append(pic, what, pills);
     return li;
   }));
 }
