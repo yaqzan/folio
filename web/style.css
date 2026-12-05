@@ -90,8 +90,8 @@ body {
 .book.no-cover .text { background: none; }
 .book .text small { color: var(--muted); margin-top: 3px; }
 .book.placeholder { opacity: .25; }
-/* Holding a placed book: it grows over the 1 s it takes to pick it up. */
-.book.arming { transform: scale(1.1); transition: transform .9s ease-in .1s; z-index: 2; }
+/* Holding a placed book: it grows over the 0.5 s it takes to pick it up. */
+.book.arming { transform: scale(1.1); transition: transform .4s ease-in .1s; z-index: 2; }
 .ghost {
   position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none;
   box-shadow: 0 8px 24px rgba(0,0,0,.6);

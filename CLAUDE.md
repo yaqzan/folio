@@ -2,7 +2,7 @@
 
 Each person drags their own books into a tier list (S to D, plus an unranked tray). A phone picks
 who it is once; the menu shows everyone else's list, view only. Built for a phone: one screen; tier
-rows scroll sideways only (hold a placed book 1 s to drag it), the tray up and down only (a sideways
+rows scroll sideways only (hold a placed book 0.5 s to drag it), the tray up and down only (a sideways
 swipe picks a book up); tap a book for its title; tap a tier label to open it just enough to show
 all its books (no-op if they fit on one line; other tiers become strips only if it wouldn't fit). Stdlib Python
 3.11 server + vanilla JS page, SQLite database. The owner's instance: https://folio.yaqzan.dev.

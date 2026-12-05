@@ -4,7 +4,7 @@
 // anyone else's board to look at.
 //
 // On your own board, on a phone:
-//   tier row: sideways swipe scrolls it; hold a book 1 s to pick it up, then drag it anywhere
+//   tier row: sideways swipe scrolls it; hold a book 0.5 s to pick it up, then drag it anywhere
 //   tray:     up/down swipe scrolls it; a sideways swipe (or a short hold) picks a book up
 //   tap a book: its title and author over the cover; tap again to hide
 //   tap a tier label: open that tier to show all its books at once; tap again to close
@@ -15,7 +15,7 @@
 
 const $ = (id) => document.getElementById(id);
 const tiersEl = $("tiers"), poolEl = $("pool"), statusEl = $("status");
-const HOLD_TIER_MS = 1000, HOLD_POOL_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
+const HOLD_TIER_MS = 500, HOLD_POOL_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
 
 let me = null, people = [], viewing = null, editable = false;
 let board = null, rev = 0, byId = new Map();
