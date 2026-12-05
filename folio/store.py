@@ -17,7 +17,7 @@ from pathlib import Path
 from . import DB_PATH, STATE_DIR
 
 POOL = "pool"  # the unranked tray; not a row in `tier`
-SNAPSHOTS_KEPT = 500
+SNAPSHOTS_KEPT = 5000
 
 DEFAULT_TIERS = [
     ("S", "S", "#ff7f7f"),
@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS snapshot (
     rev      INTEGER NOT NULL,
     layout   TEXT NOT NULL
 );
+-- Every board load and every save attempt, with who made it. Kept for good (no pruning).
+CREATE TABLE IF NOT EXISTS visit (
+    id      INTEGER PRIMARY KEY,
+    at      TEXT NOT NULL,
+    device  TEXT NOT NULL,        -- the browser's own random id (localStorage), '' if none sent
+    ip      TEXT NOT NULL,
+    country TEXT NOT NULL DEFAULT '',
+    ua      TEXT NOT NULL DEFAULT '',
+    method  TEXT NOT NULL,        -- GET = opened the board, PUT = tried to save
+    status  INTEGER NOT NULL,     -- 200 saved / 403 read only / 409 stale / 400 bad
+    rev     INTEGER,              -- board revision after the request
+    note    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS visit_device ON visit(device);
 """
 
 
@@ -163,6 +177,22 @@ def board(conn) -> dict:
     tiers = [{"id": r["id"], "label": r["label"], "color": r["color"], "books": [books[b] for b in lay[r["id"]]]}
              for r in conn.execute("SELECT * FROM tier ORDER BY sort")]
     return {"rev": rev(conn), "tiers": tiers, "pool": [books[b] for b in lay[POOL]]}
+
+
+def describe_change(conn, before: dict, after: dict) -> str:
+    """'Kokoro -> S; Hunger A -> B' for two layouts ({tier: [ids]})."""
+    titles = {r[0]: r[1] for r in conn.execute("SELECT id, title FROM book")}
+    where_b = {i: k for k, v in before.items() for i in v}
+    where_a = {i: k for k, v in after.items() for i in v}
+    moved = [f"{titles.get(i, i)} {where_b.get(i, '?')}->{k}" for i, k in where_a.items() if where_b.get(i) != k]
+    return "; ".join(moved) if moved else "reordered within a tier"
+
+
+def log_visit(conn, *, device: str, ip: str, country: str, ua: str, method: str, status: int,
+              rev: int | None, note: str = "") -> None:
+    conn.execute("INSERT INTO visit(at, device, ip, country, ua, method, status, rev, note) VALUES (?,?,?,?,?,?,?,?,?)",
+                 (now(), device, ip, country, ua[:300], method, status, rev, note))
+    conn.commit()
 
 
 def save_layout(conn, base_rev: int, new: dict) -> int:

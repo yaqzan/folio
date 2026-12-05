@@ -12,7 +12,18 @@ const $ = (id) => document.getElementById(id);
 const tiersEl = $("tiers"), poolEl = $("pool"), statusEl = $("status");
 const LONG_PRESS_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
 
-let board = null, rev = 0, byId = new Map();
+let board = null, rev = 0, authed = false, byId = new Map();
+
+// This browser's own random id, sent with every board request so the server's visit log can tell
+// devices apart. Not tied to anything else.
+const DEVICE = (() => {
+  try {
+    let id = localStorage.getItem("folio-device");
+    if (!id) { id = crypto.randomUUID(); localStorage.setItem("folio-device", id); }
+    return id;
+  } catch { return ""; }
+})();
+const HEADERS = DEVICE ? { "X-Folio-Device": DEVICE } : {};
 const shown = new Set();       // books showing their title overlay (kept across re-renders)
 let saving = false, pending = false, retryMs = 0, retryTimer = 0;
 let edits = 0, savedEdits = 0;  // local changes made / confirmed saved; unequal = unsaved work on screen
@@ -65,6 +76,7 @@ function render() {
   for (const c of containers()) [c.scrollLeft, c.scrollTop] = scroll[c.dataset.tier] || [0, 0];
   counts();
   $("empty").hidden = byId.size > 0;
+  $("mode").hidden = authed;
 }
 
 function counts() {
@@ -72,7 +84,7 @@ function counts() {
 }
 
 function load(b) {
-  board = b; rev = b.rev;
+  board = b; rev = b.rev; authed = !!b.authed;
   byId = new Map([...b.tiers.flatMap((t) => t.books), ...b.pool].map((x) => [x.id, x]));
   render();
 }
@@ -82,7 +94,7 @@ const dirty = () => edits !== savedEdits;
 // force: take the server's board even over unsaved local moves (only after a 409 or a refused save).
 async function fetchBoard(force = false) {
   const before = edits;
-  const r = await fetch("/api/board", { cache: "no-store" });
+  const r = await fetch("/api/board", { cache: "no-store", headers: HEADERS });
   if (!r.ok) throw new Error(r.status);
   const b = await r.json();
   if (!force && (edits !== before || dirty() || drag)) return;  // a local move happened meanwhile: keep it
@@ -125,7 +137,7 @@ async function save() {
   try {
     const r = await fetch("/api/board", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...HEADERS },
       body: JSON.stringify({ rev, layout: layoutFromDom() }),
     });
     const body = await r.json().catch(() => ({}));
@@ -134,7 +146,7 @@ async function save() {
       setStatus("Changed on another device, reloaded", true);
     } else if (!r.ok) {
       await fetchBoard(true);
-      setStatus(`Not saved (${body.error || r.status})`, true);
+      setStatus(r.status === 403 ? "Read only here" : `Not saved (${body.error || r.status})`, true);
     } else {
       rev = body.rev; retryMs = 0; savedEdits = sending;
       setStatus(dirty() ? "Saving..." : "Saved");
@@ -244,7 +256,7 @@ document.addEventListener("pointerdown", (e) => {
   if (!el || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
   const touch = e.pointerType !== "mouse";
   press = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, touch, timer: 0, moved: false };
-  if (touch) press.timer = setTimeout(() => { if (press && !press.moved) startDrag(press.x0, press.y0); }, LONG_PRESS_MS);
+  if (touch && authed) press.timer = setTimeout(() => { if (press && !press.moved) startDrag(press.x0, press.y0); }, LONG_PRESS_MS);
 });
 
 function pointerMove(x, y) {
@@ -252,6 +264,7 @@ function pointerMove(x, y) {
   if (!press) return;
   let across = Math.abs(y - press.y0), along = Math.abs(x - press.x0);  // tier row: scrolls along x
   if (press.el.parentElement === poolEl) [across, along] = [along, across];  // tray: scrolls along y
+  if (!authed) { if (Math.hypot(across, along) > TOUCH_SLOP) { press.moved = true; clearPress(); } return; }  // visitors only tap
   if (!press.touch) { if (Math.hypot(across, along) > MOUSE_SLOP) startDrag(x, y); return; }
   if (across > TOUCH_SLOP && across > along) startDrag(x, y);          // across the scroll: pick it up
   else if (along > TOUCH_SLOP) { press.moved = true; clearPress(); }    // along it: the browser scrolls
