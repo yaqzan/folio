@@ -2,7 +2,7 @@
 
 History (all 2026-12-05): tailnet-only writes, then open to anyone, then tailnet-only again after
 strangers ranked every book, then this per-person model at the owner's request. The strangers'
-ranking became Ryan's board (`people add Ryan --take-current`).
+ranking became the first person's board (`people add NAME --take-current`).
 
 ## People and devices
 
