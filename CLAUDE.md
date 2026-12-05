@@ -1,7 +1,8 @@
 # Folio
 
-Drag books into a tier list (S to D, plus an unranked tray). Built for a phone: one screen, every
-row scrolls sideways only, a vertical swipe or a long press picks a book up, a tap shows its title. Stdlib Python
+Drag books into a tier list (S to D, plus an unranked tray). Built for a phone: one screen; tier rows
+scroll sideways only, the tray up and down only; a swipe across a container's scroll direction (or
+a long press) picks a book up; a tap shows its title. Stdlib Python
 3.11 server + vanilla JS page, SQLite database. The owner's instance: https://folio.yaqzan.dev.
 
 **Public, plug-and-play repo.** The owner's list (`data/`), the database and covers (`folio/state/`)
@@ -32,7 +33,7 @@ domain or personal list in tracked files.
   `folio/state/covers/`. A miss is stamped and not retried without `--retry`; a 429 cools that
   source for the run, and the run stops once every source has throttled. Detail: `.claude/docs/covers.md`.
 - Retired tiers (`store.RETIRED_TIERS`, F) are dropped on connect and their books go to the tray.
-- The page never scrolls; book height is computed in CSS so 5 tier rows + the 2-row tray fit.
+- The page never scrolls; book height is computed in CSS so 5 tier rows + 2 tray rows fit.
   Moves update the DOM in place (`changed()`), never a full re-render, so rows keep their scroll.
 - Page copy: no em-dashes, plain sentences. Book data goes into the DOM via textContent only.
   Bump `?v=` in `web/index.html` when CSS/JS changes.

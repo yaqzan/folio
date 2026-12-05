@@ -27,5 +27,5 @@ in your tunnel. `ops/windows/` holds a watchdog and its scheduled-task installer
 
 ## On a phone
 
-Every row scrolls sideways. Swipe a cover up or down (or press and hold it) to pick it up, then
-drop it in any tier or back in the tray. Tap a cover to see its title and author; tap again to hide.
+Tier rows scroll sideways; the unranked tray scrolls up and down. To pick a book up, swipe it the
+other way (up or down in a tier, sideways in the tray) or press and hold it, then drop it anywhere. Tap a cover to see its title and author; tap again to hide.

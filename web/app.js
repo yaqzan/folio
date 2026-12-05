@@ -1,7 +1,8 @@
 "use strict";
-// Folio: drag (or tap) books into tiers. Every row scrolls sideways only, so on a phone:
-//   swipe sideways on a row  -> scroll it
-//   swipe up/down on a book  -> pick it up and drag it (to another tier, or back to the tray)
+// Folio: drag books into tiers. Tier rows scroll sideways only; the tray scrolls up and down only.
+// On a phone, a swipe along a container's scroll direction scrolls it, a swipe across it picks the
+// book up:
+//   tier row: sideways scrolls, up/down picks up      tray: up/down scrolls, sideways picks up
 //   press and hold a book    -> pick it up too
 //   tap a book               -> show its title and author over the cover; tap again to hide
 // The mouse drags after a small move; the wheel scrolls a row sideways.
@@ -43,7 +44,7 @@ function containers() { return [...document.querySelectorAll(".books[data-tier]"
 
 function render() {
   // Rebuilding the rows would snap every row back to its start, so keep each one's scroll.
-  const scroll = Object.fromEntries(containers().map((c) => [c.dataset.tier, c.scrollLeft]));
+  const scroll = Object.fromEntries(containers().map((c) => [c.dataset.tier, [c.scrollLeft, c.scrollTop]]));
   tiersEl.replaceChildren();
   for (const t of board.tiers) {
     const row = document.createElement("div");
@@ -61,7 +62,7 @@ function render() {
     tiersEl.append(row);
   }
   poolEl.replaceChildren(...board.pool.map(bookEl));
-  for (const c of containers()) c.scrollLeft = scroll[c.dataset.tier] || 0;
+  for (const c of containers()) [c.scrollLeft, c.scrollTop] = scroll[c.dataset.tier] || [0, 0];
   counts();
   $("empty").hidden = byId.size > 0;
 }
@@ -167,13 +168,13 @@ let press = null;   // {el, id, x0, y0, touch, timer, moved}
 let drag = null;    // {el, ghost, dx, dy, x, y, raf, id, before, touchLive}
 
 function insertAt(container, x, y, el) {
-  // Tier rows are one line: only x counts. The tray is two rows filled column by column, so a
-  // book comes after the pointer when its column is to the right, or it is lower in the same column.
-  const grid = container === poolEl;
+  // Tier rows are one line: only x counts. The tray wraps into lines, so a book comes after the
+  // pointer when it is on a lower line, or on the same line and right of the pointer.
+  const wrapped = container === poolEl;
   for (const c of container.children) {
     if (c === el) continue;
     const r = c.getBoundingClientRect();
-    const after = grid ? (x < r.left || (x <= r.right && y < r.top + r.height / 2)) : x < r.left + r.width / 2;
+    const after = wrapped ? (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) : x < r.left + r.width / 2;
     if (after) {
       if (c.previousElementSibling !== el) container.insertBefore(el, c);
       return;
@@ -206,12 +207,15 @@ function moveDrag(x, y) {
 }
 
 function autoScroll() {
-  // Held near the left or right end of a row, that row scrolls so a far spot can be reached.
+  // Held near the end of a row (or the top/bottom of the tray), it scrolls so a far spot can be reached.
   if (!drag) return;
   const c = containerAt(drag.x, drag.y);
   if (c) {
     const r = c.getBoundingClientRect();
-    if (drag.x < r.left + EDGE) c.scrollLeft -= SCROLL_STEP;
+    if (c === poolEl) {
+      if (drag.y < r.top + EDGE / 2) c.scrollTop -= SCROLL_STEP;
+      else if (drag.y > r.bottom - EDGE) c.scrollTop += SCROLL_STEP;
+    } else if (drag.x < r.left + EDGE) c.scrollLeft -= SCROLL_STEP;
     else if (drag.x > r.right - EDGE) c.scrollLeft += SCROLL_STEP;
     moveDrag(drag.x, drag.y);
   }
@@ -246,10 +250,11 @@ document.addEventListener("pointerdown", (e) => {
 function pointerMove(x, y) {
   if (drag) { moveDrag(x, y); return; }
   if (!press) return;
-  const dx = Math.abs(x - press.x0), dy = Math.abs(y - press.y0);
-  if (!press.touch) { if (Math.hypot(dx, dy) > MOUSE_SLOP) startDrag(x, y); return; }
-  if (dy > TOUCH_SLOP && dy > dx) startDrag(x, y);                    // up/down: pick it up
-  else if (dx > TOUCH_SLOP) { press.moved = true; clearPress(); }     // sideways: the row scrolls
+  let across = Math.abs(y - press.y0), along = Math.abs(x - press.x0);  // tier row: scrolls along x
+  if (press.el.parentElement === poolEl) [across, along] = [along, across];  // tray: scrolls along y
+  if (!press.touch) { if (Math.hypot(across, along) > MOUSE_SLOP) startDrag(x, y); return; }
+  if (across > TOUCH_SLOP && across > along) startDrag(x, y);          // across the scroll: pick it up
+  else if (along > TOUCH_SLOP) { press.moved = true; clearPress(); }    // along it: the browser scrolls
 }
 
 function pointerUp() {
@@ -282,10 +287,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && drag) endDrag(false);
 });
 
-// A mouse wheel scrolls the row under it sideways (the page itself never scrolls).
+// A mouse wheel scrolls the tier row under it sideways (the tray scrolls up and down by itself).
 document.addEventListener("wheel", (e) => {
   const c = e.target.closest(".books");
-  if (!c || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  if (!c || c === poolEl || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
   c.scrollLeft += e.deltaY;
   e.preventDefault();
 }, { passive: false });

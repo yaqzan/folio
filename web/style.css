@@ -1,5 +1,5 @@
-/* One screen, no page scroll: the tier rows and the two-row tray each scroll sideways only.
-   Book height is sized so 5 tier rows + 2 tray rows + header fit the viewport. */
+/* One screen, no page scroll: the tier rows scroll sideways only; the tray below wraps and
+   scrolls up and down only. Book height is sized so 5 tier rows + 2 tray rows + header fit. */
 :root {
   --bg: #16161d;
   --panel: #20202a;
@@ -36,7 +36,7 @@ body {
 }
 @media (min-width: 700px) { .tier .label { flex-basis: 60px; font-size: 26px; } }
 
-/* Every book container scrolls sideways only; a vertical swipe on a book starts a drag instead. */
+/* Tier rows scroll sideways only; a vertical swipe on a book starts a drag instead. */
 .books {
   display: flex; flex-wrap: nowrap; gap: var(--gap); padding: var(--gap);
   flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden;
@@ -70,10 +70,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   margin-top: 6px; background: #1b1b24; border-top: 1px solid var(--line);
 }
 .tray-head { flex: none; font-size: 12px; color: var(--muted); padding: 4px 10px 0; }
-/* Two rows, filled top-then-bottom, column by column, scrolling sideways. */
-.pool {
-  display: grid; grid-template-rows: repeat(2, var(--h)); grid-auto-flow: column;
-  grid-auto-columns: var(--w); align-content: start; padding: 4px 8px 6px;
+/* The tray wraps into rows and scrolls up and down only; a sideways swipe on a book picks it up. */
+.books.pool {
+  flex: 1 1 auto; min-height: 0; flex-wrap: wrap; align-content: flex-start;
+  overflow-x: hidden; overflow-y: auto; touch-action: pan-y;
+  overscroll-behavior-x: auto; overscroll-behavior-y: contain; padding: 4px 8px 6px;
 }
 .empty { text-align: center; color: var(--muted); }
 
@@ -81,5 +82,5 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
    up and down so the tray stays reachable. Rows still scroll sideways. */
 @media (max-height: 450px) {
   body { height: auto; overflow: visible; }
-  .tray { flex: none; }
+  .tray { flex: none; height: calc(2 * var(--h) + 40px); }
 }
