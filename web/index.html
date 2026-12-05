@@ -9,7 +9,7 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="Folio">
-<link rel="stylesheet" href="/style.css?v=16">
+<link rel="stylesheet" href="/style.css?v=17">
 </head>
 <body>
 <header class="top">
@@ -26,6 +26,10 @@
   <div id="pool" class="books pool" data-tier="pool"></div>
 </section>
 <p id="empty" class="empty" hidden>No books yet.</p>
+<section id="compare" class="compare" hidden>
+  <p id="compareNote" class="compare-note"></p>
+  <ul id="compareList" class="compare-list"></ul>
+</section>
 <form id="search" class="search" role="search" hidden>
   <input id="q" type="search" placeholder="Add a book to your list" autocomplete="off" autocorrect="off" enterkeyhint="search" aria-label="Search for a book to add">
   <ul id="results" class="results" hidden></ul>
@@ -37,6 +41,6 @@
   <div id="names" class="names"></div>
   <button id="justLook" class="just-look" type="button">Just looking</button>
 </section>
-<script src="/app.js?v=16"></script>
+<script src="/app.js?v=17"></script>
 </body>
 </html>

@@ -312,6 +312,29 @@ def board(conn, person: str) -> dict:
     return {"person": person, "rev": rev(conn, person), "tiers": tiers, "pool": [books[b] for b in lay[POOL]]}
 
 
+def compare(conn) -> dict:
+    """Every book on at least two people's lists, with each reader's tier (None = still in their
+    tray). Books with the most readers first; among those, the widest spread of tiers first."""
+    tiers = [dict(r) for r in conn.execute("SELECT id, label, color FROM tier ORDER BY sort")]
+    order = {t["id"]: n for n, t in enumerate(tiers)}
+    people = [r[0] for r in conn.execute("SELECT name FROM person ORDER BY sort, name")]
+    psort = {p: n for n, p in enumerate(people)}
+    rows = conn.execute("""SELECT b.id, b.title, b.author, b.cover_file, r.person, r.tier_id
+                           FROM book b JOIN rank r ON r.book_id = b.id
+                           WHERE b.id IN (SELECT book_id FROM rank GROUP BY book_id HAVING COUNT(*) >= 2)""")
+    books: dict[int, dict] = {}
+    for r in rows:
+        b = books.setdefault(r["id"], {"id": r["id"], "title": r["title"], "author": r["author"],
+                                       "cover": cover_url(r["id"], r["cover_file"]), "ranks": []})
+        b["ranks"].append({"person": r["person"], "tier": r["tier_id"]})
+    for b in books.values():  # pills read best tier first, unranked last
+        b["ranks"].sort(key=lambda x: (order.get(x["tier"], len(order)), psort.get(x["person"], 99)))
+        ranked = [order[x["tier"]] for x in b["ranks"] if x["tier"] in order]
+        b["spread"] = (max(ranked) - min(ranked)) if len(ranked) >= 2 else -1
+    out = sorted(books.values(), key=lambda b: (-len(b["ranks"]), -b["spread"], b["title"].lower()))
+    return {"tiers": tiers, "people": people, "books": out}
+
+
 def describe_change(conn, before: dict, after: dict) -> str:
     """'Kokoro pool->S; Hunger A->B' for two layouts ({tier: [ids]})."""
     titles = {r[0]: r[1] for r in conn.execute("SELECT id, title FROM book")}

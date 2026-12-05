@@ -9,6 +9,7 @@
 //   tap a book: its title and author over the cover; tap again to hide
 //   tap a tier label: open that tier to show all its books at once; tap again to close
 //   search bar (your board): type a title or author, tap a suggestion to add it to your tray
+// The menu's Compare page (#compare) lists every book two or more people have, with each reader's tier.
 // The mouse drags after a small move; the wheel scrolls a tier row sideways.
 // Every change PUTs the whole layout with the revision it was made against (see store.save_layout).
 
@@ -75,16 +76,22 @@ $("justLook").addEventListener("click", () => {
 });
 
 // ---- menu -----------------------------------------------------------------------------------
+const COMPARE = "compare";
+
 function renderMenu() {
   const menu = $("menu");
-  const items = people.map((p) => {
+  const cmp = document.createElement("a");
+  cmp.href = `#${COMPARE}`;
+  cmp.textContent = "Compare";
+  if (viewing === COMPARE) cmp.className = "current";
+  const items = [cmp, document.createElement("hr"), ...people.map((p) => {
     const a = document.createElement("a");
     a.href = `#${encodeURIComponent(p.name)}`;
     a.textContent = p.name;
     if (p.name === me) { const s = document.createElement("small"); s.textContent = "you"; a.append(s); }
     if (p.name === viewing) a.className = "current";
     return a;
-  });
+  })];
   if (!me) {
     const hr = document.createElement("hr");
     const a = document.createElement("a");
@@ -116,7 +123,7 @@ async function settle() {
 }
 
 async function go(name) {
-  if (!name || !people.some((p) => p.name === name)) return;
+  if (!name || !(name === COMPARE || people.some((p) => p.name === name))) return;
   if (viewing && viewing !== name && editable && !(await settle())) {
     setStatus("Not saved yet, stay here a moment", true);
     location.hash = encodeURIComponent(viewing);
@@ -126,7 +133,55 @@ async function go(name) {
   if (name === viewing && (saving || pending || dirty())) return;  // bounced back: keep the unsaved board
   if (name !== viewing) { openTier = null; shown.clear(); }
   viewing = name;
+  document.body.classList.toggle("comparing", name === COMPARE);
+  $("compare").hidden = name !== COMPARE;
+  if (name === COMPARE) {
+    editable = false;
+    document.body.classList.remove("has-search");
+    setStatus("");
+    loadCompare().catch(() => setStatus("Could not load", true));
+    return;
+  }
   fetchBoard(true).catch(() => setStatus("Could not load the board", true));
+}
+
+// ---- compare --------------------------------------------------------------------------------
+async function loadCompare() {
+  const { r, body } = await api("/api/compare");
+  if (!r.ok || viewing !== COMPARE) return;
+  const color = Object.fromEntries(body.tiers.map((t) => [t.id, t.color]));
+  const label = Object.fromEntries(body.tiers.map((t) => [t.id, t.label]));
+  $("title").textContent = "Shared books";
+  document.title = "Compare - Folio";
+  $("compareNote").textContent = body.books.length
+    ? `${body.books.length} book${body.books.length === 1 ? "" : "s"} on two or more lists`
+    : "No book is on two lists yet.";
+  $("compareList").replaceChildren(...body.books.map((b) => {
+    const li = document.createElement("li");
+    let pic;
+    if (b.cover) { pic = document.createElement("img"); pic.src = b.cover; pic.alt = ""; pic.loading = "lazy"; pic.className = "cover"; }
+    else { pic = document.createElement("div"); pic.className = "cover"; }
+    const what = document.createElement("div");
+    what.className = "what";
+    const t = document.createElement("div"); t.className = "title"; t.textContent = b.title;
+    const a = document.createElement("div"); a.className = "author"; a.textContent = b.author;
+    const pills = document.createElement("div");
+    pills.className = "pills";
+    for (const x of b.ranks) {
+      const p = document.createElement("span");
+      p.className = "pill" + (x.tier ? "" : " unranked") + (x.person === body.me ? " me" : "");
+      if (x.tier) p.style.background = color[x.tier];
+      p.append(x.person);
+      const tier = document.createElement("b");
+      tier.textContent = x.tier ? label[x.tier] : "-";
+      p.append(tier);
+      p.title = x.tier ? `${x.person}: ${label[x.tier]}` : `${x.person}: not ranked yet`;
+      pills.append(p);
+    }
+    what.append(t, a, pills);
+    li.append(pic, what);
+    return li;
+  }));
 }
 
 // ---- render ---------------------------------------------------------------------------------
@@ -205,6 +260,7 @@ const dirty = () => edits !== savedEdits;
 
 // force: take the server's board even over unsaved local moves (a new person, a 409 or a refused save).
 async function fetchBoard(force = false) {
+  if (viewing === COMPARE) return loadCompare();
   const before = edits, person = viewing;
   const { r, body } = await api(`/api/board?person=${encodeURIComponent(person)}`);
   if (!r.ok) throw new Error(r.status);
@@ -627,7 +683,7 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#search
 (async () => {
   try { await loadMe(); } catch { setStatus("Could not load", true); return; }
   const wanted = decodeURIComponent(location.hash.slice(1));
-  viewing = people.some((p) => p.name === wanted) ? wanted : me || people[0]?.name;
+  viewing = wanted === COMPARE || people.some((p) => p.name === wanted) ? wanted : me || people[0]?.name;
   if (!me && !sessionStorage.getItem("folio-just-looking")) showPicker();
   const target = viewing;
   viewing = null;

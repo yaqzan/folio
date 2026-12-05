@@ -148,6 +148,11 @@ class Handler(BaseHTTPRequestHandler):
                         "SELECT 1 FROM book b JOIN rank k ON k.book_id=b.id AND k.person=? WHERE b.match_key=?",
                         (me, store.match_key(r["title"], r["author"]))).fetchone())
             return self._json(200, {"results": results})
+        if path == "/api/compare":
+            with closing(store.connect()) as c:
+                out = store.compare(c)
+                out["me"] = store.person_for(c, self._device())
+            return self._json(200, out)
         if path == "/api/board":
             with closing(store.connect()) as c:
                 person = self._person_arg(c)
