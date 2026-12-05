@@ -104,11 +104,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 }
 .tray-head { flex: none; font-size: 12px; color: var(--muted); padding: 4px 10px 0; }
 /* The tray wraps into rows and scrolls up and down only; a sideways swipe on a book picks it up. */
+/* Columns fill the width: covers may shrink to 84% of the tier size to fit one more column, then
+   stretch so each row ends flush with the edge (no empty strip on the right). */
 .books.pool {
-  flex: 1 1 auto; min-height: 0; flex-wrap: wrap; align-content: flex-start;
+  flex: 1 1 auto; min-height: 0; display: grid; align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--w) * 0.84), 1fr));
   overflow-x: hidden; overflow-y: auto; touch-action: pan-y;
   overscroll-behavior-x: auto; overscroll-behavior-y: contain; padding: 4px 8px 6px;
 }
+.books.pool .book { width: auto; height: auto; aspect-ratio: 2 / 3; overflow: visible; }
+.books.pool .book img, .books.pool .book .text { border-radius: 3px; }
 .empty { text-align: center; color: var(--muted); }
 
 /* Compare: every book at least two people have, one row each, a tier-coloured pill per reader. */
