@@ -22,6 +22,7 @@ from pathlib import Path
 from . import DB_PATH, STATE_DIR
 
 POOL = "pool"  # the unranked tray; not a row in `tier`
+RESERVED_NAMES = {"compare"}  # page addresses (#compare); a person can't be called this
 SNAPSHOTS_KEPT = 5000
 
 DEFAULT_TIERS = [
@@ -196,6 +197,8 @@ def person_for(conn, device: str) -> str | None:
 def add_person(conn, name: str, take_current: bool = False) -> None:
     """A new person with no books yet (give them a list with add_books), or (take_current) the
     pre-people board copied as theirs, revision included."""
+    if name.strip().lower() in RESERVED_NAMES:
+        raise ClaimError(f"{name} is a page in the app, pick another name")
     if conn.execute("SELECT 1 FROM person WHERE name=?", (name,)).fetchone():
         raise ClaimError(f"{name} already exists")
     sort = conn.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM person").fetchone()[0]
@@ -329,10 +332,11 @@ def compare(conn) -> dict:
         b["ranks"].append({"person": r["person"], "tier": r["tier_id"]})
     for b in books.values():  # pills read best tier first, unranked last
         b["ranks"].sort(key=lambda x: (order.get(x["tier"], len(order)), psort.get(x["person"], 99)))
+    def spread(b: dict) -> int:
         ranked = [order[x["tier"]] for x in b["ranks"] if x["tier"] in order]
-        b["spread"] = (max(ranked) - min(ranked)) if len(ranked) >= 2 else -1
-    out = sorted(books.values(), key=lambda b: (-len(b["ranks"]), -b["spread"], b["title"].lower()))
-    return {"tiers": tiers, "people": people, "books": out}
+        return (max(ranked) - min(ranked)) if len(ranked) >= 2 else -1
+    out = sorted(books.values(), key=lambda b: (-len(b["ranks"]), -spread(b), b["title"].lower()))
+    return {"tiers": tiers, "books": out}
 
 
 def describe_change(conn, before: dict, after: dict) -> str:
