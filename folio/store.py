@@ -297,9 +297,14 @@ def layout(conn, person: str) -> dict[str, list[int]]:
     return out
 
 
+def cover_url(book_id: int, cover_file: str | None) -> str | None:
+    """The page's URL for a cover; it carries the file's hash, so it can be cached for good."""
+    return f"/cover/{book_id}?v={cover_file.rsplit('.', 1)[0][-8:]}" if cover_file else None
+
+
 def board(conn, person: str) -> dict:
     books = {r["id"]: {"id": r["id"], "title": r["title"], "author": r["author"],
-                       "cover": f"/cover/{r['id']}?v={r['cover_file'].rsplit('.', 1)[0][-8:]}" if r["cover_file"] else None}
+                       "cover": cover_url(r["id"], r["cover_file"])}
              for r in conn.execute("SELECT * FROM book")}
     lay = layout(conn, person)
     tiers = [{"id": r["id"], "label": r["label"], "color": r["color"], "books": [books[b] for b in lay[r["id"]]]}

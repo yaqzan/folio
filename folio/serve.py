@@ -13,16 +13,20 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import queue
 import re
+import threading
+import urllib.error
 import uuid
 from contextlib import closing
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import COVER_DIR, HOST, PORT, WEB_DIR, __version__, store
+from . import COVER_DIR, HOST, PORT, WEB_DIR, __version__, covers, store
 
 COVER_RE = re.compile(r"^/cover/(\d+)$")
+BOOK_RE = re.compile(r"^/api/book/(\d+)$")
 DEVICE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 COOKIE = "folio_device"
 COOKIE_MAX_AGE = 10 * 365 * 24 * 3600
@@ -126,6 +130,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             with closing(store.connect()) as c:
                 return self._json(200, {"me": store.person_for(c, self._device()), "people": store.people(c)})
+        if path == "/api/search":
+            with closing(store.connect()) as c:
+                if not store.person_for(c, self._device()):
+                    return self._json(403, {"error": "pick your name first"})
+            q = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
+            if len(q) < 2:
+                return self._json(200, {"results": []})
+            try:
+                results = covers.suggest(q)
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError, covers.Throttled):
+                return self._json(502, {"error": "book search is not answering, try again"})
+            with closing(store.connect()) as c:
+                me = store.person_for(c, self._device())
+                for r in results:  # mark the ones already on this person's list
+                    r["mine"] = bool(me and c.execute(
+                        "SELECT 1 FROM book b JOIN rank k ON k.book_id=b.id AND k.person=? WHERE b.match_key=?",
+                        (me, store.match_key(r["title"], r["author"]))).fetchone())
+            return self._json(200, {"results": results})
         if path == "/api/board":
             with closing(store.connect()) as c:
                 person = self._person_arg(c)
@@ -140,6 +162,13 @@ class Handler(BaseHTTPRequestHandler):
         m = COVER_RE.match(path)
         if m:
             return self._cover(int(m.group(1)))
+        m = BOOK_RE.match(path)
+        if m:  # one book's cover URL, for a page waiting on a just-added book's cover
+            with closing(store.connect()) as c:
+                row = c.execute("SELECT id, cover_file FROM book WHERE id=?", (int(m.group(1)),)).fetchone()
+            if not row:
+                return self._json(404, {"error": "no such book"})
+            return self._json(200, {"id": row["id"], "cover": store.cover_url(row["id"], row["cover_file"])})
         if path.startswith("/api/"):
             return self._json(404, {"error": "not found"})
         return self._static(path)
@@ -168,7 +197,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- writes --------------------------------------------------------------------------------
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/claim":
+        path = urlsplit(self.path).path
+        if path == "/api/books":
+            return self._add_book()
+        if path != "/api/claim":
             return self._json(405, {"error": "method not allowed"})
         with closing(store.connect()) as c:
             try:
@@ -184,6 +216,31 @@ class Handler(BaseHTTPRequestHandler):
             self._log(c, 200, name, note=f"claimed {name}")
         print(f"{store.now()} {name} claimed by device {self._device()}", flush=True)
         return self._json(200, {"me": name})
+
+    def _add_book(self):
+        """Add a book to the caller's own list (their tray), from the search. Only a device with a
+        name can add, and only to that name's list. The cover is fetched in the background."""
+        with closing(store.connect()) as c:
+            me = store.person_for(c, self._device())
+            if not me:
+                self._log(c, 403, note="add book: no name")
+                return self._json(403, {"error": "pick your name first"})
+            try:
+                body = self._body()
+                title, author = str(body.get("title", "")).strip(), str(body.get("author", "")).strip()
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "expected {title, author}"})
+            if not title or len(title) > 200 or len(author) > 120:
+                return self._json(400, {"error": "expected {title, author}"})
+            added, held = store.add_books(c, me, [(title, author)])
+            c.commit()
+            book_id = c.execute("SELECT id FROM book WHERE match_key=?", (store.match_key(title, author),)).fetchone()[0]
+            self._log(c, 200, me, store.rev(c, me), f"added {title}" + (f" / {author}" if author else "") +
+                      ("" if added else " (already theirs)"))
+        if added:
+            _COVER_QUEUE.put(book_id)
+            print(f"{store.now()} {me} added {title} / {author}", flush=True)
+        return self._json(200, {"added": bool(added), "id": book_id})
 
     def do_PUT(self):
         if urlsplit(self.path).path != "/api/board":
@@ -218,8 +275,29 @@ class Handler(BaseHTTPRequestHandler):
     do_PATCH = do_DELETE
 
 
+# New books' covers are fetched one at a time by a single worker, so quick adds never fire
+# parallel calls at Apple (its budget is shared with the search suggestions).
+_COVER_QUEUE: "queue.Queue[int]" = queue.Queue()
+
+
+def _cover_worker() -> None:
+    while True:
+        _fetch_cover(_COVER_QUEUE.get())
+
+
+def _fetch_cover(book_id: int) -> None:
+    try:
+        with closing(store.connect()) as c:
+            row = c.execute("SELECT * FROM book WHERE id=? AND cover_file IS NULL", (book_id,)).fetchone()
+            if row:
+                covers.fetch_one(c, row)
+    except Exception as e:  # a missing cover is a title tile, never a crash
+        print(f"{store.now()} cover for book {book_id} failed: {e}", flush=True)
+
+
 def serve() -> None:
     store.ensure_state()
     store.connect().close()  # create the schema before the first request
+    threading.Thread(target=_cover_worker, daemon=True).start()
     print(f"Folio on http://{HOST}:{PORT}", flush=True)
     Server((HOST, PORT), Handler).serve_forever()

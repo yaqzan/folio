@@ -44,7 +44,7 @@ body {
 .menu a.current { background: #34344a; }
 .menu a small { color: var(--muted); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-.status { margin-left: auto; font-size: 12px; color: var(--muted); }
+.status { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; flex: none; }
 .status.bad { color: #ff9a9a; }
 
 .tiers { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
@@ -110,6 +110,34 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   overscroll-behavior-x: auto; overscroll-behavior-y: contain; padding: 4px 8px 6px;
 }
 .empty { text-align: center; color: var(--muted); }
+
+/* Add-a-book search, your own board only. Its height comes out of the book size so the
+   tiers and two tray lines still fit. Suggestions open upward over the tray. */
+body.has-search {
+  --chrome: calc(186px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
+  --h: clamp(44px, calc((100vh - var(--chrome)) / 7), 132px);
+  --h: clamp(44px, calc((100dvh - var(--chrome)) / 7), 132px);
+  --w: calc(var(--h) * 2 / 3);
+}
+.search { flex: none; position: relative; padding: 6px 8px; background: #1b1b24; border-top: 1px solid var(--line); }
+.search input {
+  width: 100%; font: inherit; font-size: 16px; padding: 9px 12px; border-radius: 10px;
+  background: #262632; color: var(--text); border: 1px solid var(--line); outline: none;
+}
+.search input:focus { border-color: #6a6a85; }
+.results {
+  position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); z-index: 25; margin: 0; padding: 4px;
+  list-style: none; max-height: 55vh; overflow-y: auto; background: #262632; border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
+}
+.results li { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.results li:active, .results li:hover { background: #34344a; }
+.results li.mine { cursor: default; opacity: .55; }
+.results img, .results .nocover { flex: none; width: 30px; height: 45px; object-fit: cover; border-radius: 2px; background: #33334a; }
+.results .what { flex: 1; min-width: 0; font-size: 14px; line-height: 1.25; }
+.results .what small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.results .tag { flex: none; font-size: 12px; color: var(--muted); }
+.results .note { padding: 8px; font-size: 13px; color: var(--muted); cursor: default; }
 
 .picker {
   position: fixed; inset: 0; z-index: 40; background: var(--bg);

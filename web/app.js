@@ -8,6 +8,7 @@
 //   tray:     up/down swipe scrolls it; a sideways swipe (or a short hold) picks a book up
 //   tap a book: its title and author over the cover; tap again to hide
 //   tap a tier label: open that tier to show all its books at once; tap again to close
+//   search bar (your board): type a title or author, tap a suggestion to add it to your tray
 // The mouse drags after a small move; the wheel scrolls a tier row sideways.
 // Every change PUTs the whole layout with the revision it was made against (see store.save_layout).
 
@@ -23,6 +24,7 @@ let saving = false, pending = false, retryMs = 0, retryTimer = 0;
 let edits = 0, savedEdits = 0;  // local changes made / confirmed saved; unequal = unsaved work on screen
 let loads = 0;                 // bumped on every board load: a save answer from before a load is stale
 let saveDone = Promise.resolve();
+let adding = false;            // a book is being added: no drags until the board reloads
 
 // ---- who am I -------------------------------------------------------------------------------
 async function api(path, opts = {}) {
@@ -179,6 +181,8 @@ function render() {
   document.title = `${viewing} - Folio`;
   $("empty").hidden = byId.size > 0;
   $("tray").hidden = !editable && board.pool.length === 0;
+  $("search").hidden = !editable;
+  document.body.classList.toggle("has-search", editable);
   layoutTiers();
 }
 
@@ -456,7 +460,7 @@ document.addEventListener("pointerdown", (e) => {
   const label = e.target.closest(".tier .label");
   if (label) { if (!drag) toggleTier(label.parentElement.dataset.tier); return; }
   const el = e.target.closest(".book");
-  if (!el || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+  if (!el || drag || adding || (e.pointerType === "mouse" && e.button !== 0)) return;
   const touch = e.pointerType !== "mouse", inPool = el.parentElement === poolEl;
   press = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, touch, inPool, timer: 0, moved: false };
   if (touch && editable) {
@@ -517,6 +521,107 @@ document.addEventListener("wheel", (e) => {
   c.scrollLeft += e.deltaY;
   e.preventDefault();
 }, { passive: false });
+
+// ---- add a book ----------------------------------------------------------------------------
+let searchTimer = 0, searchAbort = null;
+const resultsEl = $("results"), qEl = $("q");
+
+function note(text) {
+  const li = document.createElement("li");
+  li.className = "note";
+  li.textContent = text;
+  resultsEl.replaceChildren(li);
+  resultsEl.hidden = false;
+}
+
+async function runSearch() {
+  const q = qEl.value.trim();
+  if (q.length < 2) { resultsEl.hidden = true; return; }
+  searchAbort?.abort();
+  searchAbort = new AbortController();
+  note("Searching...");
+  try {
+    const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: searchAbort.signal, cache: "no-store" });
+    const body = await r.json();
+    if (!r.ok) { note(body.error || "Search isn't answering"); return; }
+    if (!body.results.length) { note("No books found"); return; }
+    resultsEl.replaceChildren(...body.results.map(resultEl));
+    resultsEl.hidden = false;
+  } catch (e) {
+    if (e.name !== "AbortError") note("Search isn't answering");
+  }
+}
+
+function resultEl(b) {
+  const li = document.createElement("li");
+  if (b.mine) li.className = "mine";
+  let pic;
+  if (b.cover) { pic = document.createElement("img"); pic.src = b.cover; pic.alt = ""; pic.loading = "lazy"; }
+  else { pic = document.createElement("div"); pic.className = "nocover"; }
+  const what = document.createElement("div");
+  what.className = "what";
+  what.textContent = b.title;
+  const sub = document.createElement("small");
+  sub.textContent = [b.author, b.year].filter(Boolean).join(", ");
+  what.append(sub);
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = b.mine ? "On your list" : "Add";
+  li.append(pic, what, tag);
+  if (!b.mine) li.addEventListener("click", () => addBook(b, li, tag));
+  return li;
+}
+
+async function addBook(b, li, tag) {
+  if (li.dataset.busy || adding || drag) return;
+  li.dataset.busy = "1";
+  adding = true;
+  tag.textContent = "Adding...";
+  try {
+    await addBookNow(b, li, tag);
+  } finally {
+    adding = false;
+  }
+}
+
+async function addBookNow(b, li, tag) {
+  if (!(await settle())) { tag.textContent = "Not saved yet"; delete li.dataset.busy; return; }
+  const { r, body } = await api("/api/books", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: b.title, author: b.author || "" }),
+  });
+  if (!r.ok) { tag.textContent = body.error || "Couldn't add"; delete li.dataset.busy; return; }
+  li.className = "mine";
+  tag.textContent = body.added ? "Added" : "On your list";
+  await fetchBoard(true);
+  setStatus(body.added ? "Added" : "");
+  if (body.added && !byId.get(body.id)?.cover) waitForCover(body.id);
+}
+
+// The server fetches a new book's cover in the background. Ask for it every 2 s (up to 40 s) and
+// drop it into that one tile when it lands: no reload, so a drag or a scroll is never disturbed.
+async function waitForCover(id) {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const { r, body } = await api(`/api/book/${id}`).catch(() => ({ r: { ok: false } }));
+    if (!r.ok || !body.cover) continue;
+    const b = byId.get(id);
+    if (b) b.cover = body.cover;
+    for (const el of document.querySelectorAll(`.book[data-id="${id}"]`)) {
+      if (el.querySelector("img")) continue;
+      const img = document.createElement("img");
+      img.src = body.cover; img.alt = b?.title || ""; img.draggable = false;
+      el.classList.remove("no-cover");
+      el.prepend(img);
+    }
+    return;
+  }
+}
+
+qEl.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 350); });
+qEl.addEventListener("focus", () => { if (resultsEl.children.length && qEl.value.trim().length >= 2) resultsEl.hidden = false; });
+$("search").addEventListener("submit", (e) => { e.preventDefault(); clearTimeout(searchTimer); runSearch(); });
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#search")) resultsEl.hidden = true; });
 
 // ---- boot -----------------------------------------------------------------------------------
 (async () => {

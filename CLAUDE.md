@@ -43,6 +43,9 @@ domain or personal list in tracked files.
 - Covers: Apple Books search first, then Open Library, then Google Books, downloaded once into
   `folio/state/covers/`. A miss is stamped and not retried without `--retry`; a 429 cools that
   source for the run, and the run stops once every source has throttled. Detail: `.claude/docs/covers.md`.
+- **Add-a-book search** (own board only): `GET /api/search?q=` suggests from Apple Books search
+  (Open Library fallback; study guides dropped; cached, ~3 upstream calls/s max), `POST /api/books`
+  adds to the caller's own tray only (403 without a name) and fetches the cover in a thread.
 - Retired tiers (`store.RETIRED_TIERS`, F) are dropped on connect and their books go to the tray.
 - The page never scrolls; book height is computed in CSS so 5 tier rows + 2 tray rows fit.
   Moves update the DOM in place (`changed()`), never a full re-render, so rows keep their scroll.

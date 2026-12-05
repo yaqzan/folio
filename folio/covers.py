@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import threading
 import time
 import urllib.error
+from collections import deque
 import urllib.parse
 import urllib.request
 
@@ -24,7 +27,8 @@ from .store import now
 
 UA = "Folio/0.1 (personal book tier list)"
 PAUSE_S = 1.0  # between requests to the same service
-APPLE_PAUSE_S = 3.2  # Apple's search API allows about 20 calls a minute
+APPLE_PER_MIN = 18     # Apple's search API allows about 20 calls a minute per address; shared below
+APPLE_COOL_S = 600     # after Apple refuses (403/429), leave it alone this long
 MIN_BYTES = 1500  # Open Library answers a missing size with a tiny placeholder; treat it as no cover
 
 
@@ -56,6 +60,45 @@ def _author_ok(wanted: str, found: list[str]) -> bool:
     return any(w & _words(a) for a in found)
 
 
+_APPLE_CALLS: deque[float] = deque()
+_APPLE_COOL = [0.0]
+_APPLE_LOCK = threading.Lock()
+
+
+def _apple_slot(wait: bool) -> bool:
+    """One call's worth of Apple's budget, shared by search suggestions and cover lookups in this
+    process. wait=False (typing): answer at once. wait=True (a cover): queue for the next slot.
+    False while Apple is cooling down after a refusal."""
+    while True:
+        with _APPLE_LOCK:
+            now = time.monotonic()
+            if now < _APPLE_COOL[0]:
+                return False
+            while _APPLE_CALLS and now - _APPLE_CALLS[0] > 60:
+                _APPLE_CALLS.popleft()
+            if len(_APPLE_CALLS) < APPLE_PER_MIN:
+                _APPLE_CALLS.append(now)
+                return True
+            delay = 60 - (now - _APPLE_CALLS[0]) + 0.05
+        if not wait:
+            return False
+        time.sleep(delay)
+
+
+def _apple_get(url: str, timeout: int = 20) -> bytes:
+    """GET from Apple; a refusal (403, 429, 503) cools Apple for APPLE_COOL_S and raises Throttled."""
+    try:
+        return _get(url, timeout)
+    except Throttled:
+        _APPLE_COOL[0] = time.monotonic() + APPLE_COOL_S
+        raise
+    except urllib.error.HTTPError as e:
+        if e.code == 403:
+            _APPLE_COOL[0] = time.monotonic() + APPLE_COOL_S
+            raise Throttled(f"403 from {urllib.parse.urlsplit(url).netloc}") from e
+        raise
+
+
 def _squash(s: str) -> str:
     s = "".join(c.lower() for c in s if c.isalnum() or c == " ").strip()
     for art in ("the ", "a ", "an "):
@@ -68,9 +111,10 @@ def apple(title: str, author: str) -> tuple[str, str] | None:
     """Apple Books (iTunes Search API, media=ebook). A hit needs the title to match once squashed
     ('Goodbye' = 'Good-Bye') and, with an author given, a shared name word."""
     short = title.split(":")[0]
-    data = json.loads(_get("https://itunes.apple.com/search?" + urllib.parse.urlencode(
+    if not _apple_slot(wait=True):
+        return None  # cooling down after a refusal: the next source answers instead
+    data = json.loads(_apple_get("https://itunes.apple.com/search?" + urllib.parse.urlencode(
         {"term": f"{short} {author}".strip(), "media": "ebook", "limit": "5"})))
-    time.sleep(APPLE_PAUSE_S - PAUSE_S)
     want = _squash(short)
     for r in data.get("results", []):
         got = _squash(r.get("trackName", "").split(":")[0])
@@ -130,6 +174,77 @@ def google(title: str, author: str) -> tuple[str, str] | None:
             url = url.replace("http://", "https://").replace("&edge=curl", "")
             return url, item.get("id", "")
     return None
+
+
+_SUGGEST_CACHE: dict[str, list[dict]] = {}
+_SUGGEST_LOCK = threading.Lock()
+_last_openlibrary = [0.0]
+
+
+GUIDE_RE = re.compile(r"study guide|summary|summaries|analysis|lessons inspired|workbook|sparknotes|"
+                      r"cliffsnotes|bookrags|supersummary|quicklet|book review|reader's guide", re.I)
+
+
+def _suggest_apple(q: str, limit: int) -> list[dict]:
+    data = json.loads(_apple_get("https://itunes.apple.com/search?" + urllib.parse.urlencode(
+        {"term": q, "media": "ebook", "limit": str(limit * 3)}), timeout=8))
+    out = []
+    for r in data.get("results", []):
+        title, author = r.get("trackName") or "", (r.get("artistName") or "").split(" & ")[0].strip()
+        if not title or GUIDE_RE.search(f"{title} {r.get('artistName', '')}"):
+            continue
+        out.append({"title": title, "author": author, "year": (r.get("releaseDate") or "")[:4] or None,
+                    "cover": (r.get("artworkUrl100") or "").replace("100x100bb", "120x120bb") or None})
+    return out
+
+
+def _suggest_openlibrary(q: str, limit: int) -> list[dict]:
+    with _SUGGEST_LOCK:  # gentle on Open Library too: one call at a time, 0.35 s apart
+        wait = _last_openlibrary[0] + 0.35 - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_openlibrary[0] = time.monotonic()
+    data = json.loads(_get("https://openlibrary.org/search.json?" + urllib.parse.urlencode(
+        {"q": q, "limit": str(limit * 2), "fields": "title,author_name,first_publish_year,cover_i"}), timeout=15))
+    out = []
+    for d in data.get("docs", []):
+        title, author = d.get("title") or "", (d.get("author_name") or [""])[0]
+        if not title or GUIDE_RE.search(f"{title} {author}"):
+            continue
+        out.append({"title": title, "author": author, "year": d.get("first_publish_year"),
+                    "cover": f"https://covers.openlibrary.org/b/id/{d['cover_i']}-S.jpg" if d.get("cover_i") else None})
+    return out
+
+
+def suggest(q: str, limit: int = 8) -> list[dict]:
+    """Books matching what someone is typing, for the add-a-book search: Apple Books search first
+    (half a second, English editions) while its shared per-minute budget lasts, Open Library
+    otherwise or if Apple refuses (slow: 5-15 s). Study guides and summaries are dropped. Cached per
+    query. Returns copies, so callers can mark them up."""
+    q = " ".join(q.split())[:100]
+    key = q.lower()
+    if key in _SUGGEST_CACHE:
+        return [dict(b) for b in _SUGGEST_CACHE[key]]
+    found = []
+    if _apple_slot(wait=False):
+        try:
+            found = _suggest_apple(q, limit)
+        except (urllib.error.URLError, Throttled, TimeoutError, ValueError, OSError):
+            found = []
+    if not found:
+        found = _suggest_openlibrary(q, limit)
+    out, seen = [], set()
+    for b in found:
+        k = (b["title"].lower(), b["author"].lower())
+        if k not in seen:
+            seen.add(k)
+            out.append(b)
+        if len(out) == limit:
+            break
+    if len(_SUGGEST_CACHE) > 500:
+        _SUGGEST_CACHE.clear()
+    _SUGGEST_CACHE[key] = out
+    return [dict(b) for b in out]
 
 
 def _store(book_id: int, data: bytes) -> str:

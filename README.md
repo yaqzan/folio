@@ -31,4 +31,5 @@ in your tunnel. `ops/windows/` holds a watchdog and its scheduled-task installer
 
 Tier rows scroll sideways; the unranked tray scrolls up and down. Swipe a tray book sideways to
 pick it up. A book already in a tier moves only after you hold it for a second. Tap a tier's letter
-to open it and see all its books at once. Tap a cover to see its title and author. Tap a cover to see its title and author; tap again to hide.
+to open it and see all its books at once. On your own list, the search bar at the bottom suggests
+books as you type; tap one to add it to your tray. Tap a cover to see its title and author; tap again to hide.
