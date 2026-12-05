@@ -18,15 +18,17 @@ One book per line: `Title | Author` (also `Title by Author`, `Title - Author`, o
 
 ## Who can change the board
 
-Anyone who can reach the site can look. Only devices on your Tailscale network can move books: the
-server binds to loopback and your Tailscale address and lets saves through from `100.64.0.0/10`
-only. Every page open and save is logged with the browser's own random id, IP, country and browser:
-`py -3.11 -m folio visitors --saves`.
+Add the people first (`py -3.11 -m folio people add Ana Ben`), then give each their list
+(`py -3.11 -m folio import ana.txt --person Ana --apply`). On a phone's first visit it asks who you
+are; the name picked is locked to that phone (a long-lived cookie) and taken names are greyed out.
+Everyone can look at everyone's list from the menu; only your own phone can change yours. Every
+page open and save is logged with the device, IP, country and browser: `py -3.11 -m folio visitors --saves`.
 
 To publish it, copy `ops/cloudflared-config.example.yml` to `ops/cloudflared-config.yml` and fill
 in your tunnel. `ops/windows/` holds a watchdog and its scheduled-task installer.
 
 ## On a phone
 
-Tier rows scroll sideways; the unranked tray scrolls up and down. To pick a book up, swipe it the
-other way (up or down in a tier, sideways in the tray) or press and hold it, then drop it anywhere. Tap a cover to see its title and author; tap again to hide.
+Tier rows scroll sideways; the unranked tray scrolls up and down. Swipe a tray book sideways to
+pick it up. A book already in a tier moves only after you hold it for a second. Tap a tier's letter
+to open it and see all its books at once. Tap a cover to see its title and author. Tap a cover to see its title and author; tap again to hide.

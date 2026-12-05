@@ -1,5 +1,6 @@
 /* One screen, no page scroll: the tier rows scroll sideways only; the tray below wraps and
-   scrolls up and down only. Book height is sized so 5 tier rows + 2 tray rows + header fit. */
+   scrolls up and down only. Book height is sized so 5 tier rows + 2 tray rows + header fit.
+   Tapping a tier label expands that tier to show all its books at once (app.js fits the size). */
 :root {
   --bg: #16161d;
   --panel: #20202a;
@@ -14,6 +15,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overscroll-behavior: none; }
 body {
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -23,19 +25,49 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.top { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 8px 12px 6px; }
-.top h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
-.mode { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; }
+.top { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 6px; }
+.top h1 { margin: 0; font-size: 18px; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu-btn {
+  flex: none; width: 36px; height: 32px; display: grid; place-content: center; gap: 4px;
+  background: none; border: 0; padding: 0; cursor: pointer;
+}
+.menu-btn span { display: block; width: 20px; height: 2px; background: var(--text); border-radius: 1px; }
+.menu {
+  position: fixed; z-index: 30; left: 6px; top: calc(44px + env(safe-area-inset-top)); min-width: 200px;
+  background: #262632; border: 1px solid var(--line); border-radius: 10px; padding: 6px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.6);
+}
+.menu a {
+  display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-radius: 6px;
+  color: var(--text); text-decoration: none; font-size: 15px;
+}
+.menu a.current { background: #34344a; }
+.menu a small { color: var(--muted); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .status.bad { color: #ff9a9a; }
 
-.tiers { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
+.tiers {
+  flex: none; display: flex; flex-direction: column; gap: 3px; padding: 0 6px;
+  height: calc(5 * (var(--h) + 2 * var(--gap)) + 12px);
+}
 .tier { display: flex; background: var(--panel); border-radius: 6px; overflow: hidden; height: calc(var(--h) + 2 * var(--gap)); }
 .tier .label {
   flex: 0 0 40px; display: grid; place-items: center;
   font-weight: 700; font-size: 20px; color: #16161d;
 }
 @media (min-width: 700px) { .tier .label { flex-basis: 60px; font-size: 26px; } }
+.tier .label { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.tier .count { display: none; align-self: center; padding-left: 10px; font-size: 12px; color: var(--muted); }
+
+/* One tier open: it takes the space, the others shrink to thin strips (still drop targets). */
+.tier.collapsed { height: 30px; flex: none; }
+.tier.collapsed .label { font-size: 15px; }
+.tier.collapsed .books { display: none; }
+.tier.collapsed .count { display: block; }
+.tier.expanded { height: auto; flex: 1 1 auto; min-height: 0; }
+.tier.expanded .books { flex-wrap: wrap; align-content: flex-start; overflow: hidden; touch-action: none; }
+.tier.expanded .book { flex-basis: var(--bw); width: var(--bw); height: var(--bh); }
 
 /* Tier rows scroll sideways only; a vertical swipe on a book starts a drag instead. */
 .books {
@@ -60,6 +92,8 @@ body {
 .book.no-cover .text { background: none; }
 .book .text small { color: var(--muted); margin-top: 3px; }
 .book.placeholder { opacity: .25; }
+/* Holding a placed book: it grows over the 1 s it takes to pick it up. */
+.book.arming { transform: scale(1.1); transition: transform .9s ease-in .1s; z-index: 2; }
 .ghost {
   position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none;
   box-shadow: 0 8px 24px rgba(0,0,0,.6);
@@ -78,6 +112,21 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   overscroll-behavior-x: auto; overscroll-behavior-y: contain; padding: 4px 8px 6px;
 }
 .empty { text-align: center; color: var(--muted); }
+
+.picker {
+  position: fixed; inset: 0; z-index: 40; background: var(--bg);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: calc(20px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom));
+}
+.picker h2 { margin: 0; font-size: 26px; }
+.picker .sub { margin: 0 0 10px; color: var(--muted); font-size: 14px; text-align: center; }
+.names { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: min(100%, 360px); }
+.names button {
+  font: inherit; font-size: 17px; padding: 16px 8px; border-radius: 10px; cursor: pointer;
+  background: #2b2b3a; color: var(--text); border: 1px solid var(--line);
+}
+.names button:disabled { opacity: .3; cursor: default; }
+.just-look { margin-top: 14px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; text-decoration: underline; cursor: pointer; }
 
 /* Too short for everything at the smallest book size (a phone on its side): let the page scroll
    up and down so the tray stays reachable. Rows still scroll sideways. */

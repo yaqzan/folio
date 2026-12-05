@@ -1,68 +1,32 @@
-"""The server: web/, cover images and a small JSON API over the SQLite database.
+"""The server: web/, cover images and a small JSON API over the SQLite database, on 127.0.0.1.
 
-Access (owner, 2026-12-05; see .claude/docs/access.md): anyone can read; a save needs a tailnet
-peer, judged on the TCP socket address only, never a header. The public tunnel lands on loopback,
-so it is always read only. Binds loopback plus this machine's Tailscale IPv4, never 0.0.0.0.
+Access (owner, 2026-12-05; see .claude/docs/access.md): every device gets a random id in a
+long-lived cookie. On its first visit it picks who it is from the people list; that name is then
+locked to that device for good (`store.claim`). Anyone can look at any board; only the device a
+name is locked to can save that person's board. Nothing else (no header, no address) grants a save.
 
-Every board load and every save attempt is logged to the `visit` table with the browser's own
-device id, the visitor's IP, country and browser. The IP and country headers Cloudflare adds are
-used for that log only, never to decide access.
+Every board load, claim and save attempt is logged to `visit` with the device id, who it is, whose
+board, the visitor's IP / country (Cloudflare's headers, log only) and browser.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import mimetypes
-import os
 import re
-import shutil
-import subprocess
-import sys
-import threading
+import uuid
 from contextlib import closing
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import COVER_DIR, HOST, PORT, WEB_DIR, __version__, store
 
-TAILNET = ipaddress.ip_network("100.64.0.0/10")
 COVER_RE = re.compile(r"^/cover/(\d+)$")
-DEVICE_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+DEVICE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+COOKIE = "folio_device"
+COOKIE_MAX_AGE = 10 * 365 * 24 * 3600
 MAX_BODY = 1_000_000
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-TAILSCALE = shutil.which("tailscale") or ("C:/Program Files/Tailscale/tailscale.exe" if sys.platform == "win32" else "tailscale")
-
-
-def authorised(remote_addr: str) -> bool:
-    try:
-        return ipaddress.ip_address(remote_addr) in TAILNET
-    except ValueError:
-        return False
-
-
-def _tailscale(*args: str) -> str:
-    try:
-        return subprocess.run([TAILSCALE, *args], capture_output=True, text=True, timeout=10,
-                              creationflags=NO_WINDOW).stdout or ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def tailscale_ip() -> str:
-    ip = os.environ.get("FOLIO_TAILSCALE_IP", "").strip()
-    if ip:
-        return ip
-    lines = _tailscale("ip", "-4").strip().splitlines()
-    return lines[0].strip() if lines else ""
-
-
-def tailnet_url(ip: str) -> str:
-    try:
-        host = (json.loads(_tailscale("status", "--json") or "{}").get("Self", {}).get("DNSName") or "").rstrip(".")
-    except ValueError:
-        host = ""
-    return f"http://{host or ip}:{PORT}"
 
 
 class Server(ThreadingHTTPServer):
@@ -76,6 +40,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quiet: saves print a line, visits go to the database
         pass
 
+    # -- device ---------------------------------------------------------------------------------
+    def _device(self) -> str:
+        """This browser's id: the HttpOnly cookie, else (first visit) a new one, set on the response.
+        The cookie is the only thing that carries it."""
+        if hasattr(self, "_dev"):
+            return self._dev
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie") or "")
+        except Exception:
+            pass
+        dev = jar[COOKIE].value if COOKIE in jar else ""
+        self._set_cookie = not DEVICE_RE.match(dev)
+        if self._set_cookie:
+            dev = str(uuid.uuid4())
+        self._dev = dev
+        return dev
+
+    def _https(self) -> bool:
+        return (self.headers.get("X-Forwarded-Proto") == "https") or ('"https"' in (self.headers.get("Cf-Visitor") or ""))
+
     # -- helpers -------------------------------------------------------------------------------
     def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
         self.send_response(code)
@@ -83,6 +68,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if getattr(self, "_set_cookie", False):
+            self.send_header("Set-Cookie", f"{COOKIE}={self._dev}; Max-Age={COOKIE_MAX_AGE}; Path=/; HttpOnly; "
+                                           f"SameSite=Lax" + ("; Secure" if self._https() else ""))
+            self._set_cookie = False
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -90,24 +79,38 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj) -> None:
         self._send(code, json.dumps(obj).encode(), "application/json; charset=utf-8")
 
-    def _authed(self) -> bool:
-        return authorised(self.client_address[0])
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            raise ValueError("bad length")
+        body = json.loads(self.rfile.read(n))
+        if not isinstance(body, dict):
+            raise ValueError("not an object")
+        return body
 
     def _who(self) -> dict:
         """For the visit log only. Through the tunnel the socket is loopback, so the visitor's own
         address is the one Cloudflare passes along."""
         peer = self.client_address[0]
         ip = (self.headers.get("CF-Connecting-IP") or peer) if peer == "127.0.0.1" else peer
-        device = self.headers.get("X-Folio-Device") or ""
-        return {"device": device if DEVICE_RE.match(device) else "", "ip": ip[:64],
-                "country": (self.headers.get("CF-IPCountry") or "")[:8],
+        return {"device": self._device(), "ip": ip[:64], "country": (self.headers.get("CF-IPCountry") or "")[:8],
                 "ua": self.headers.get("User-Agent") or ""}
 
-    def _log(self, c, status: int, note: str = "") -> None:
+    def _log(self, c, status: int, board: str = "", rev: int | None = None, note: str = "") -> None:
         try:
-            store.log_visit(c, method=self.command, status=status, rev=store.rev(c), note=note, **self._who())
+            store.log_visit(c, method=self.command, status=status, rev=rev, note=note, board=board,
+                            who=store.person_for(c, self._device()) or "", **self._who())
         except Exception as e:  # the log must never break the page
             print(f"{store.now()} visit log failed: {e}", flush=True)
+
+    def _person_arg(self, c) -> str | None:
+        """?person=Name if it is a real person, else this device's own name, else the first person."""
+        q = parse_qs(urlsplit(self.path).query).get("person", [""])[0]
+        names = [p["name"] for p in store.people(c)]
+        if q in names:
+            return q
+        me = store.person_for(c, self._device())
+        return me or (names[0] if names else None)
 
     # -- reads ---------------------------------------------------------------------------------
     def do_HEAD(self):
@@ -119,13 +122,20 @@ class Handler(BaseHTTPRequestHandler):
             with closing(store.connect()) as c:
                 n = c.execute("SELECT COUNT(*) FROM book").fetchone()[0]
                 return self._json(200, {"ok": True, "version": __version__, "books": n,
-                                        "rev": store.rev(c), "authed": self._authed()})
+                                        "people": len(store.people(c))})
+        if path == "/api/me":
+            with closing(store.connect()) as c:
+                return self._json(200, {"me": store.person_for(c, self._device()), "people": store.people(c)})
         if path == "/api/board":
             with closing(store.connect()) as c:
-                b = store.board(c)
+                person = self._person_arg(c)
+                if not person:
+                    return self._json(404, {"error": "no people yet"})
+                b = store.board(c, person)
+                me = store.person_for(c, self._device())
                 if self.command == "GET":
-                    self._log(c, 200)
-            b["authed"] = self._authed()
+                    self._log(c, 200, person, b["rev"])
+            b["me"], b["editable"] = me, me == person
             return self._json(200, b)
         m = COVER_RE.match(path)
         if m:
@@ -152,65 +162,64 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
+        if rel == "index.html":
+            self._device()  # hand out the device cookie with the page itself
         self._send(200, f.read_bytes(), ctype, "no-cache")
 
     # -- writes --------------------------------------------------------------------------------
+    def do_POST(self):
+        if urlsplit(self.path).path != "/api/claim":
+            return self._json(405, {"error": "method not allowed"})
+        with closing(store.connect()) as c:
+            try:
+                name = str(self._body().get("name", ""))
+            except (ValueError, TypeError):
+                self._log(c, 400, note="claim: bad body")
+                return self._json(400, {"error": "expected {name}"})
+            try:
+                store.claim(c, self._device(), name)
+            except store.ClaimError as e:
+                self._log(c, 409, name, note=f"claim refused: {e}")
+                return self._json(409, {"error": str(e), "people": store.people(c)})
+            self._log(c, 200, name, note=f"claimed {name}")
+        print(f"{store.now()} {name} claimed by device {self._device()}", flush=True)
+        return self._json(200, {"me": name})
+
     def do_PUT(self):
         if urlsplit(self.path).path != "/api/board":
             return self._json(404, {"error": "not found"})
         with closing(store.connect()) as c:
-            if not self._authed():
-                self._log(c, 403)
-                return self._json(403, {"error": "read only"})
+            person = self._person_arg(c)
+            if not person or store.person_for(c, self._device()) != person:
+                self._log(c, 403, person or "")
+                return self._json(403, {"error": "not your board"})
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                if n <= 0 or n > MAX_BODY:
-                    raise ValueError("bad length")
-                body = json.loads(self.rfile.read(n))
+                body = self._body()
                 base, lay = int(body["rev"]), body["layout"]
             except (ValueError, KeyError, TypeError):
-                self._log(c, 400, "bad body")
+                self._log(c, 400, person, note="bad body")
                 return self._json(400, {"error": "expected {rev, layout}"})
-            who = self._who()
-            before = store.layout(c)
+            before = store.layout(c, person)
             try:
-                new_rev = store.save_layout(c, base, lay)
+                new_rev = store.save_layout(c, person, base, lay)
             except store.Conflict:
-                self._log(c, 409)
-                return self._json(409, {"error": "board changed elsewhere", "rev": store.rev(c)})
+                self._log(c, 409, person, store.rev(c, person))
+                return self._json(409, {"error": "board changed elsewhere", "rev": store.rev(c, person)})
             except store.Invalid as e:
-                self._log(c, 400, str(e))
+                self._log(c, 400, person, note=str(e))
                 return self._json(400, {"error": str(e)})
-            self._log(c, 200, store.describe_change(c, before, store.layout(c)))
-        print(f"{store.now()} saved rev {new_rev} from {who['ip']} device {who['device'] or '-'}", flush=True)
+            self._log(c, 200, person, new_rev, store.describe_change(c, before, store.layout(c, person)))
+        print(f"{store.now()} {person} saved rev {new_rev}", flush=True)
         return self._json(200, {"rev": new_rev})
 
-    def do_POST(self):
+    def do_DELETE(self):
         self._json(405, {"error": "method not allowed"})
 
-    do_DELETE = do_PATCH = do_POST
+    do_PATCH = do_DELETE
 
 
 def serve() -> None:
     store.ensure_state()
     store.connect().close()  # create the schema before the first request
-    hosts = [HOST]
-    ts = tailscale_ip()
-    if ts and ts != HOST:
-        hosts.append(ts)
-    servers = []
-    for h in hosts:
-        try:
-            servers.append(Server((h, PORT), Handler))
-            print(f"Folio on http://{h}:{PORT}" + ("   <- changes are made here" if h == ts else "   (read only)"), flush=True)
-        except OSError as e:
-            print(f"  could not bind {h}:{PORT}: {e}", flush=True)
-    if not servers:
-        raise SystemExit("no address could be bound")
-    if ts and len(servers) > 1:
-        print(f"  tailnet: {tailnet_url(ts)}", flush=True)
-    else:
-        print("  Tailscale not detected: the site is read only for everyone.", flush=True)
-    for s in servers[1:]:
-        threading.Thread(target=s.serve_forever, daemon=True).start()
-    servers[0].serve_forever()
+    print(f"Folio on http://{HOST}:{PORT}", flush=True)
+    Server((HOST, PORT), Handler).serve_forever()

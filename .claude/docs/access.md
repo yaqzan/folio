@@ -1,32 +1,40 @@
-# Access and the visit log
+# Access: people, devices, and the visit log (don't change without asking the owner)
 
-## Who can change the board (owner, 2026-12-05; don't change without asking)
+History (all 2026-12-05): tailnet-only writes, then open to anyone, then tailnet-only again after
+strangers ranked every book, then this per-person model at the owner's request. The strangers'
+ranking became Ryan's board (`people add Ryan --take-current`).
 
-History: launched tailnet-only (Arbiter model), opened to anyone the same morning at the owner's
-request, then made read only again that afternoon after strangers ranked all 120 books (revs
-14-149; the owner kept that ranking).
+## People and devices
 
-- Anyone reads; `PUT /api/board` needs a tailnet peer, judged on `client_address`, never a header.
-  cloudflared runs on this machine, so the public tunnel arrives on loopback and is refused (403).
-- Two named binds: 127.0.0.1 (the tunnel) and `tailscale ip -4` (where changes are made), never
-  0.0.0.0. The owner edits at `http://<machine>.<tailnet>.ts.net:5008` (MagicDNS name printed by
-  `serve`). Without Tailscale the second bind is skipped and nobody can save.
-- The page reads `authed` from `/api/board`: visitors get a "read only" mark and can tap for titles,
-  but drag is off. The server enforces it either way.
-- Bad or stale writes can't lose anything: `store.save_layout` takes only a complete layout made
-  against the current revision; every save is kept in `snapshot` (last 5000).
-- Roll back: pick a `snapshot` row, then `store.save_layout(conn, store.rev(conn),
-  json.loads(row["layout"]))` (a book added since must be appended to its `pool` list first).
+- `person` rows (names live only in the database, never in tracked files). Each person ranks their
+  own set of books: the books they have `rank` rows for. A book row (and its cover) is shared.
+- Device id: a random UUID in the `folio_device` cookie (HttpOnly, SameSite=Lax, 10 years, Secure
+  behind the tunnel). Cookie rather than localStorage because iOS Safari wipes script storage after
+  7 days without a visit, which would lock people out of their name.
+- First visit: the page shows "Who are you?" with every name; taken names are greyed out. Picking
+  one (`POST /api/claim`) locks it to that device for good (`store.claim`: one name per device, one
+  device per name). "Just looking" skips it for the session.
+- Saves: `PUT /api/board?person=X` only from the device X is locked to (403 otherwise). Anyone can
+  read any board; another person's board shows with drag off and no read-only notice.
+- A page from before the cookie (v7) sent its localStorage id as `X-Folio-Device`; that id is
+  adopted only while no name is locked to it, so a claimed name is carried by the cookie alone.
+  Tested: a forged header with a claimed device's id gets 403.
+- Lost or reset phone: `py -3.11 -m folio people release NAME --apply` (board kept), then that
+  person picks their name again.
+- The server binds 127.0.0.1 only (the tunnel). No tailnet path any more.
 
-## The visit log (`visit` table, never pruned)
+## Safety net
 
-- One row per `GET /api/board` (a page open or refresh) and per save attempt (200 / 403 / 409 / 400).
-- `device`: the browser's random id (`localStorage["folio-device"]`, sent as `X-Folio-Device`).
-  A page loaded before v7 sends none. Clearing site data gives a new id.
-- `ip` / `country`: `CF-Connecting-IP` / `CF-IPCountry` when the socket is loopback (the tunnel),
-  else the socket address. Logging only: these headers must never decide access.
-- `note` on a save: what moved (`store.describe_change`, e.g. `Kokoro pool->S`).
-- Rows with device `before-logging` were backfilled from `snapshot` for revs 2-149 (no device or
-  visitor address exists for those; Claude's own test saves are labelled in the note).
-- Read it: `py -3.11 -m folio visitors [--saves]`. Backups of the DB and every layout as of the
-  lock: `data/backups/` (gitignored).
+- `store.save_layout` takes only a complete layout of that person's books made against their
+  current revision (409 if stale); every save is kept in `snapshot` (last 5000, with `person`).
+- Roll back: pick a `snapshot` row for the person, then `store.save_layout(conn, person,
+  store.rev(conn, person), json.loads(row["layout"]))`.
+- The pre-people single board is still in `placement`, untouched; DB backups in `data/backups/`.
+
+## The visit log (`visit`, never pruned)
+
+- One row per board load, claim and save attempt: device, `who` (the device's name then), `board`
+  (whose board), IP / country (`CF-Connecting-IP` / `CF-IPCountry` when the socket is loopback;
+  log only, never access), browser, status, rev, and for a save what moved.
+- Device `before-logging`: revs 2-149 backfilled from `snapshot` (no device or address exists).
+- Read it: `py -3.11 -m folio visitors [--saves]`; who holds which name: `folio people`.

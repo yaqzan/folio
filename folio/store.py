@@ -1,8 +1,13 @@
-"""The SQLite database: books, tiers, where each book sits, and a snapshot of every saved layout.
+"""The SQLite database: books, tiers, people, each person's board, and every saved layout.
 
-The board is saved whole (the page sends the full layout after every move). `save_layout` is the
-only writer of placements and refuses anything that is not exactly the current set of books, or that
-was made against an older revision, so a stale tab or a bad payload can never drop or duplicate a book.
+Each person has their own board (`rank` rows), their own set of books to rank (the books they have
+rank rows for; a book row is shared, so covers are fetched once) and their own revision. A board is saved whole (the page sends
+the full layout after every move). `save_layout` is the only writer of a person's ranks and refuses
+anything that is not exactly the current set of books, or that was made against an older revision,
+so a stale tab or a bad payload can never drop or duplicate a book.
+
+A person is claimed by one device, for good (`claim`); only `release` (CLI, dry run by default)
+frees a name. The pre-people single board stays in `placement`, untouched, as the record it was.
 """
 
 from __future__ import annotations
@@ -61,11 +66,25 @@ CREATE TABLE IF NOT EXISTS snapshot (
     rev      INTEGER NOT NULL,
     layout   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS person (
+    name       TEXT PRIMARY KEY,
+    sort       INTEGER NOT NULL,
+    device     TEXT UNIQUE,       -- the one device that is this person; NULL = nobody has picked it yet
+    claimed_at TEXT,
+    rev        INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS rank (
+    person  TEXT NOT NULL REFERENCES person(name) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES book(id) ON DELETE CASCADE,
+    tier_id TEXT,                 -- NULL = unranked (the pool)
+    pos     INTEGER NOT NULL,
+    PRIMARY KEY (person, book_id)
+);
 -- Every board load and every save attempt, with who made it. Kept for good (no pruning).
 CREATE TABLE IF NOT EXISTS visit (
     id      INTEGER PRIMARY KEY,
     at      TEXT NOT NULL,
-    device  TEXT NOT NULL,        -- the browser's own random id (localStorage), '' if none sent
+    device  TEXT NOT NULL,        -- the browser's id (cookie; localStorage before v8), '' if none
     ip      TEXT NOT NULL,
     country TEXT NOT NULL DEFAULT '',
     ua      TEXT NOT NULL DEFAULT '',
@@ -86,6 +105,10 @@ class Invalid(Exception):
     """The layout does not hold exactly the current books, once each, in known tiers."""
 
 
+class ClaimError(Exception):
+    """A name that doesn't exist, is already someone's, or a device that already has a name."""
+
+
 def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -102,23 +125,37 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         conn.executemany("INSERT INTO tier(id, label, color, sort) VALUES (?,?,?,?)",
                          [(i, label, color, n) for n, (i, label, color) in enumerate(DEFAULT_TIERS)])
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('rev', '0')")
+    _add_columns(conn, "snapshot", {"person": "TEXT NOT NULL DEFAULT ''"})
+    _add_columns(conn, "visit", {"who": "TEXT NOT NULL DEFAULT ''", "board": "TEXT NOT NULL DEFAULT ''"})
     _retire_tiers(conn)
     conn.commit()
     return conn
 
 
+def _add_columns(conn, table: str, cols: dict[str, str]) -> None:
+    have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for name, decl in cols.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
 def _retire_tiers(conn) -> None:
+    """Drop a retired tier; every person's books in it go to the end of their tray."""
     gone = [r[0] for r in conn.execute(
         f"SELECT id FROM tier WHERE id IN ({','.join('?' * len(RETIRED_TIERS))})", RETIRED_TIERS)]
     if not gone:
         return
-    pos = conn.execute("SELECT COALESCE(MAX(pos), -1) FROM placement WHERE tier_id IS NULL").fetchone()[0]
-    for tier_id in gone:
-        for (book_id,) in conn.execute("SELECT book_id FROM placement WHERE tier_id=? ORDER BY pos", (tier_id,)).fetchall():
+    for (person,) in conn.execute("SELECT name FROM person").fetchall():
+        pos = conn.execute("SELECT COALESCE(MAX(pos), -1) FROM rank WHERE person=? AND tier_id IS NULL",
+                           (person,)).fetchone()[0]
+        moved = conn.execute(f"SELECT book_id FROM rank WHERE person=? AND tier_id IN ({','.join('?' * len(gone))}) "
+                             "ORDER BY pos", (person, *gone)).fetchall()
+        for (book_id,) in moved:
             pos += 1
-            conn.execute("UPDATE placement SET tier_id=NULL, pos=? WHERE book_id=?", (pos, book_id))
-        conn.execute("DELETE FROM tier WHERE id=?", (tier_id,))
-    _bump(conn)
+            conn.execute("UPDATE rank SET tier_id=NULL, pos=? WHERE person=? AND book_id=?", (pos, person, book_id))
+        if moved:
+            _bump(conn, person)
+    conn.execute(f"DELETE FROM tier WHERE id IN ({','.join('?' * len(gone))})", gone)
 
 
 def match_key(title: str, author: str) -> str:
@@ -130,57 +167,124 @@ def match_key(title: str, author: str) -> str:
     return f"{norm(title)}|{norm(author)}"
 
 
-def rev(conn) -> int:
-    return int(conn.execute("SELECT value FROM meta WHERE key='rev'").fetchone()[0])
+def rev(conn, person: str) -> int:
+    r = conn.execute("SELECT rev FROM person WHERE name=?", (person,)).fetchone()
+    if not r:
+        raise KeyError(person)
+    return r[0]
 
 
-def _bump(conn) -> int:
-    new = rev(conn) + 1
-    conn.execute("UPDATE meta SET value=? WHERE key='rev'", (str(new),))
-    return new
+def _bump(conn, person: str) -> int:
+    conn.execute("UPDATE person SET rev = rev + 1 WHERE name=?", (person,))
+    return rev(conn, person)
 
 
-def add_books(conn, books: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Insert new books at the end of the pool. Returns (added, already_held). Never touches a
-    placement that exists, so re-importing a list keeps every tier choice."""
+# -- people -------------------------------------------------------------------------------------
+
+def people(conn) -> list[dict]:
+    return [{"name": r["name"], "claimed": r["device"] is not None}
+            for r in conn.execute("SELECT name, device FROM person ORDER BY sort, name")]
+
+
+def person_for(conn, device: str) -> str | None:
+    if not device:
+        return None
+    r = conn.execute("SELECT name FROM person WHERE device=?", (device,)).fetchone()
+    return r[0] if r else None
+
+
+def add_person(conn, name: str, take_current: bool = False) -> None:
+    """A new person with no books yet (give them a list with add_books), or (take_current) the
+    pre-people board copied as theirs, revision included."""
+    if conn.execute("SELECT 1 FROM person WHERE name=?", (name,)).fetchone():
+        raise ClaimError(f"{name} already exists")
+    sort = conn.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM person").fetchone()[0]
+    start_rev = int(conn.execute("SELECT value FROM meta WHERE key='rev'").fetchone()[0]) if take_current else 0
+    conn.execute("INSERT INTO person(name, sort, rev) VALUES (?,?,?)", (name, sort, start_rev))
+    if take_current:
+        conn.execute("INSERT INTO rank(person, book_id, tier_id, pos) SELECT ?, book_id, tier_id, pos FROM placement", (name,))
+    conn.commit()
+
+
+def claim(conn, device: str, name: str) -> None:
+    """Lock `name` to `device`, for good. One name per device, one device per name."""
+    if not device:
+        raise ClaimError("no device id")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT device FROM person WHERE name=?", (name,)).fetchone()
+        if not row:
+            raise ClaimError(f"no one called {name}")
+        if row[0] is not None:
+            raise ClaimError(f"{name} is already taken")
+        if person_for(conn, device):
+            raise ClaimError("this device already has a name")
+        conn.execute("UPDATE person SET device=?, claimed_at=? WHERE name=?", (device, now(), name))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def release(conn, name: str) -> str | None:
+    """Free a name (a lost or reset phone). Their board stays. Returns the device it was locked to."""
+    row = conn.execute("SELECT device FROM person WHERE name=?", (name,)).fetchone()
+    if not row:
+        raise ClaimError(f"no one called {name}")
+    conn.execute("UPDATE person SET device=NULL, claimed_at=NULL WHERE name=?", (name,))
+    conn.commit()
+    return row[0]
+
+
+# -- books and boards ---------------------------------------------------------------------------
+
+def add_books(conn, person: str, books: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Add books to the end of one person's tray. Returns (added, already_theirs). A book someone
+    else already has is shared (one row, one cover); a person's existing ranks are never touched,
+    so re-importing a list keeps every tier choice."""
+    rev(conn, person)  # KeyError for an unknown person
     added, held = [], []
-    pos = conn.execute("SELECT COALESCE(MAX(pos), -1) FROM placement WHERE tier_id IS NULL").fetchone()[0]
     for title, author in books:
         key = match_key(title, author)
-        if conn.execute("SELECT 1 FROM book WHERE match_key=?", (key,)).fetchone():
+        row = conn.execute("SELECT id FROM book WHERE match_key=?", (key,)).fetchone()
+        if row:
+            book_id = row[0]
+        else:
+            book_id = conn.execute("INSERT INTO book(title, author, match_key, added_at) VALUES (?,?,?,?)",
+                                   (title, author, key, now())).lastrowid
+        if conn.execute("SELECT 1 FROM rank WHERE person=? AND book_id=?", (person, book_id)).fetchone():
             held.append((title, author))
             continue
-        cur = conn.execute("INSERT INTO book(title, author, match_key, added_at) VALUES (?,?,?,?)",
-                           (title, author, key, now()))
-        pos += 1
-        conn.execute("INSERT INTO placement(book_id, tier_id, pos) VALUES (?,?,?)", (cur.lastrowid, None, pos))
+        pos = conn.execute("SELECT COALESCE(MAX(pos), -1) + 1 FROM rank WHERE person=? AND tier_id IS NULL",
+                           (person,)).fetchone()[0]
+        conn.execute("INSERT INTO rank(person, book_id, tier_id, pos) VALUES (?,?,NULL,?)", (person, book_id, pos))
         added.append((title, author))
     if added:
-        _bump(conn)
+        _bump(conn, person)
     return added, held
 
 
-def layout(conn) -> dict[str, list[int]]:
+def layout(conn, person: str) -> dict[str, list[int]]:
     """{tier_id: [book ids in order], ..., 'pool': [...]} with every tier present."""
     out: dict[str, list[int]] = {r["id"]: [] for r in conn.execute("SELECT id FROM tier ORDER BY sort")}
     out[POOL] = []
-    for r in conn.execute("SELECT book_id, tier_id FROM placement ORDER BY pos, book_id"):
+    for r in conn.execute("SELECT book_id, tier_id FROM rank WHERE person=? ORDER BY pos, book_id", (person,)):
         out[r["tier_id"] or POOL].append(r["book_id"])
     return out
 
 
-def board(conn) -> dict:
+def board(conn, person: str) -> dict:
     books = {r["id"]: {"id": r["id"], "title": r["title"], "author": r["author"],
                        "cover": f"/cover/{r['id']}?v={r['cover_file'].rsplit('.', 1)[0][-8:]}" if r["cover_file"] else None}
              for r in conn.execute("SELECT * FROM book")}
-    lay = layout(conn)
+    lay = layout(conn, person)
     tiers = [{"id": r["id"], "label": r["label"], "color": r["color"], "books": [books[b] for b in lay[r["id"]]]}
              for r in conn.execute("SELECT * FROM tier ORDER BY sort")]
-    return {"rev": rev(conn), "tiers": tiers, "pool": [books[b] for b in lay[POOL]]}
+    return {"person": person, "rev": rev(conn, person), "tiers": tiers, "pool": [books[b] for b in lay[POOL]]}
 
 
 def describe_change(conn, before: dict, after: dict) -> str:
-    """'Kokoro -> S; Hunger A -> B' for two layouts ({tier: [ids]})."""
+    """'Kokoro pool->S; Hunger A->B' for two layouts ({tier: [ids]})."""
     titles = {r[0]: r[1] for r in conn.execute("SELECT id, title FROM book")}
     where_b = {i: k for k, v in before.items() for i in v}
     where_a = {i: k for k, v in after.items() for i in v}
@@ -189,17 +293,19 @@ def describe_change(conn, before: dict, after: dict) -> str:
 
 
 def log_visit(conn, *, device: str, ip: str, country: str, ua: str, method: str, status: int,
-              rev: int | None, note: str = "") -> None:
-    conn.execute("INSERT INTO visit(at, device, ip, country, ua, method, status, rev, note) VALUES (?,?,?,?,?,?,?,?,?)",
-                 (now(), device, ip, country, ua[:300], method, status, rev, note))
+              rev: int | None, who: str = "", board: str = "", note: str = "") -> None:
+    conn.execute("INSERT INTO visit(at, device, ip, country, ua, method, status, rev, who, board, note) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                 (now(), device, ip, country, ua[:300], method, status, rev, who, board, note))
     conn.commit()
 
 
-def save_layout(conn, base_rev: int, new: dict) -> int:
-    """Replace every placement with `new` ({tier_id|'pool': [book ids]}). Atomic; returns the new rev.
+def save_layout(conn, person: str, base_rev: int, new: dict) -> int:
+    """Replace every rank of `person` with `new` ({tier_id|'pool': [book ids]}). Atomic; returns the
+    new rev.
 
-    Raises Conflict if `base_rev` is not the current revision, Invalid if the layout names an unknown
-    tier, or does not contain every current book exactly once."""
+    Raises Conflict if `base_rev` is not the person's current revision, Invalid if the layout names
+    an unknown tier, or does not contain exactly that person's books, once each."""
     if not isinstance(new, dict):
         raise Invalid("layout must be an object")
     tier_ids = {r["id"] for r in conn.execute("SELECT id FROM tier")} | {POOL}
@@ -211,20 +317,20 @@ def save_layout(conn, base_rev: int, new: dict) -> int:
         if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
             raise Invalid("each tier must be a list of book ids")
         seen += ids
-    held = {r[0] for r in conn.execute("SELECT id FROM book")}
+    held = {r[0] for r in conn.execute("SELECT book_id FROM rank WHERE person=?", (person,))}
     if len(seen) != len(set(seen)) or set(seen) != held:
         raise Invalid("layout must hold every book exactly once")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if rev(conn) != base_rev:
+        if rev(conn, person) != base_rev:
             raise Conflict()
-        conn.execute("DELETE FROM placement")
+        conn.execute("DELETE FROM rank WHERE person=?", (person,))
         for tier_id, ids in new.items():
-            conn.executemany("INSERT INTO placement(book_id, tier_id, pos) VALUES (?,?,?)",
-                             [(b, None if tier_id == POOL else tier_id, n) for n, b in enumerate(ids)])
-        new_rev = _bump(conn)
-        conn.execute("INSERT INTO snapshot(saved_at, rev, layout) VALUES (?,?,?)",
-                     (now(), new_rev, json.dumps(layout(conn))))
+            conn.executemany("INSERT INTO rank(person, book_id, tier_id, pos) VALUES (?,?,?,?)",
+                             [(person, b, None if tier_id == POOL else tier_id, n) for n, b in enumerate(ids)])
+        new_rev = _bump(conn, person)
+        conn.execute("INSERT INTO snapshot(saved_at, rev, layout, person) VALUES (?,?,?,?)",
+                     (now(), new_rev, json.dumps(layout(conn, person)), person))
         conn.execute("DELETE FROM snapshot WHERE id <= (SELECT MAX(id) FROM snapshot) - ?", (SNAPSHOTS_KEPT,))
         conn.commit()
     except BaseException:

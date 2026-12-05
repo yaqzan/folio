@@ -6,20 +6,30 @@
 <meta name="theme-color" content="#16161d">
 <title>Folio</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=9">
 </head>
 <body>
 <header class="top">
-  <h1>Folio</h1>
-  <span id="mode" class="mode" hidden>read only</span>
+  <button id="menuBtn" class="menu-btn" type="button" aria-label="Other people's lists" aria-expanded="false">
+    <span></span><span></span><span></span>
+  </button>
+  <h1 id="title">Folio</h1>
   <span id="status" class="status" aria-live="polite"></span>
 </header>
+<nav id="menu" class="menu" hidden></nav>
 <main id="tiers" class="tiers"></main>
 <section id="tray" class="tray" aria-label="Unranked books">
   <div class="tray-head">Unranked <span id="poolCount"></span></div>
   <div id="pool" class="books pool" data-tier="pool"></div>
-  <p id="empty" class="empty" hidden>No books yet.</p>
 </section>
-<script src="/app.js?v=7"></script>
+<p id="empty" class="empty" hidden>No books yet.</p>
+
+<section id="picker" class="picker" hidden>
+  <h2>Who are you?</h2>
+  <p class="sub">Pick your name. This phone stays you from now on.</p>
+  <div id="names" class="names"></div>
+  <button id="justLook" class="just-look" type="button">Just looking</button>
+</section>
+<script src="/app.js?v=9"></script>
 </body>
 </html>

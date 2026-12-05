@@ -1,32 +1,131 @@
 "use strict";
-// Folio: drag books into tiers. Tier rows scroll sideways only; the tray scrolls up and down only.
-// On a phone, a swipe along a container's scroll direction scrolls it, a swipe across it picks the
-// book up:
-//   tier row: sideways scrolls, up/down picks up      tray: up/down scrolls, sideways picks up
-//   press and hold a book    -> pick it up too
-//   tap a book               -> show its title and author over the cover; tap again to hide
-// The mouse drags after a small move; the wheel scrolls a row sideways.
+// Folio: each person ranks their own books. A device picks who it is once (the server locks the name
+// to it); after that it opens on that person's board, which only it can change. The menu opens
+// anyone else's board to look at.
+//
+// On your own board, on a phone:
+//   tier row: sideways swipe scrolls it; hold a book 1 s to pick it up, then drag it anywhere
+//   tray:     up/down swipe scrolls it; a sideways swipe (or a short hold) picks a book up
+//   tap a book: its title and author over the cover; tap again to hide
+//   tap a tier label: open that tier to show all its books at once; tap again to close
+// The mouse drags after a small move; the wheel scrolls a tier row sideways.
 // Every change PUTs the whole layout with the revision it was made against (see store.save_layout).
 
 const $ = (id) => document.getElementById(id);
 const tiersEl = $("tiers"), poolEl = $("pool"), statusEl = $("status");
-const LONG_PRESS_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
+const HOLD_TIER_MS = 1000, HOLD_POOL_MS = 260, MOUSE_SLOP = 5, TOUCH_SLOP = 8, EDGE = 44, SCROLL_STEP = 9;
 
-let board = null, rev = 0, authed = false, byId = new Map();
-
-// This browser's own random id, sent with every board request so the server's visit log can tell
-// devices apart. Not tied to anything else.
-const DEVICE = (() => {
-  try {
-    let id = localStorage.getItem("folio-device");
-    if (!id) { id = crypto.randomUUID(); localStorage.setItem("folio-device", id); }
-    return id;
-  } catch { return ""; }
-})();
-const HEADERS = DEVICE ? { "X-Folio-Device": DEVICE } : {};
+let me = null, people = [], viewing = null, editable = false;
+let board = null, rev = 0, byId = new Map();
+let openTier = null;           // the tier id shown expanded, or null
 const shown = new Set();       // books showing their title overlay (kept across re-renders)
 let saving = false, pending = false, retryMs = 0, retryTimer = 0;
 let edits = 0, savedEdits = 0;  // local changes made / confirmed saved; unequal = unsaved work on screen
+let loads = 0;                 // bumped on every board load: a save answer from before a load is stale
+let saveDone = Promise.resolve();
+
+// ---- who am I -------------------------------------------------------------------------------
+async function api(path, opts = {}) {
+  const r = await fetch(path, { cache: "no-store", ...opts });
+  const body = await r.json().catch(() => ({}));
+  return { r, body };
+}
+
+async function loadMe() {
+  const { r, body } = await api("/api/me");
+  if (!r.ok) throw new Error(r.status);
+  me = body.me; people = body.people;
+}
+
+function showPicker() {
+  const names = $("names");
+  names.replaceChildren(...people.map((p) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = p.name;
+    b.disabled = p.claimed;
+    b.addEventListener("click", () => pick(p.name));
+    return b;
+  }));
+  $("picker").hidden = false;
+}
+
+async function pick(name) {
+  if (!confirm(`You're ${name}? This phone will be ${name} from now on.`)) return;
+  const { r, body } = await api("/api/claim", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+  });
+  if (!r.ok) {
+    people = body.people || people;
+    alert(body.error || "Could not pick that name");
+    showPicker();
+    return;
+  }
+  me = body.me;
+  $("picker").hidden = true;
+  go(me);
+}
+
+$("justLook").addEventListener("click", () => {
+  sessionStorage.setItem("folio-just-looking", "1");
+  $("picker").hidden = true;
+  go(viewing || people[0]?.name);
+});
+
+// ---- menu -----------------------------------------------------------------------------------
+function renderMenu() {
+  const menu = $("menu");
+  const items = people.map((p) => {
+    const a = document.createElement("a");
+    a.href = `#${encodeURIComponent(p.name)}`;
+    a.textContent = p.name;
+    if (p.name === me) { const s = document.createElement("small"); s.textContent = "you"; a.append(s); }
+    if (p.name === viewing) a.className = "current";
+    return a;
+  });
+  if (!me) {
+    const hr = document.createElement("hr");
+    const a = document.createElement("a");
+    a.href = "#"; a.textContent = "Who are you?";
+    a.addEventListener("click", (e) => { e.preventDefault(); closeMenu(); loadMe().then(showPicker); });
+    items.push(hr, a);
+  }
+  menu.replaceChildren(...items);
+}
+function closeMenu() { $("menu").hidden = true; $("menuBtn").setAttribute("aria-expanded", "false"); }
+$("menuBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const open = $("menu").hidden;
+  if (open) renderMenu();
+  $("menu").hidden = !open;
+  $("menuBtn").setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (e) => { if (!e.target.closest("#menu, #menuBtn")) closeMenu(); });
+$("menu").addEventListener("click", (e) => { if (e.target.closest("a")) closeMenu(); });
+window.addEventListener("hashchange", () => go(decodeURIComponent(location.hash.slice(1))));
+
+// Leaving your own board waits for its saves; if they can't land (offline), you stay on it.
+async function settle() {
+  for (let i = 0; i < 40 && (saving || pending || dirty()); i++) {
+    if (!saving && dirty()) save();
+    await Promise.race([saveDone, new Promise((r) => setTimeout(r, 250))]);
+  }
+  return !(saving || pending || dirty());
+}
+
+async function go(name) {
+  if (!name || !people.some((p) => p.name === name)) return;
+  if (viewing && viewing !== name && editable && !(await settle())) {
+    setStatus("Not saved yet, stay here a moment", true);
+    location.hash = encodeURIComponent(viewing);
+    return;
+  }
+  if (decodeURIComponent(location.hash.slice(1)) !== name) { location.hash = encodeURIComponent(name); return; }
+  if (name === viewing && (saving || pending || dirty())) return;  // bounced back: keep the unsaved board
+  if (name !== viewing) { openTier = null; shown.clear(); }
+  viewing = name;
+  fetchBoard(true).catch(() => setStatus("Could not load the board", true));
+}
 
 // ---- render ---------------------------------------------------------------------------------
 function bookEl(b) {
@@ -69,40 +168,86 @@ function render() {
     books.className = "books";
     books.dataset.tier = t.id;
     books.append(...t.books.map(bookEl));
-    row.append(label, books);
+    const count = document.createElement("div");
+    count.className = "count";
+    row.append(label, books, count);
     tiersEl.append(row);
   }
   poolEl.replaceChildren(...board.pool.map(bookEl));
   for (const c of containers()) [c.scrollLeft, c.scrollTop] = scroll[c.dataset.tier] || [0, 0];
-  counts();
+  $("title").textContent = `${viewing}'s books`;
+  document.title = `${viewing} - Folio`;
   $("empty").hidden = byId.size > 0;
-  $("mode").hidden = authed;
+  $("tray").hidden = !editable && board.pool.length === 0;
+  layoutTiers();
 }
 
 function counts() {
   $("poolCount").textContent = `(${poolEl.children.length})`;
+  for (const row of tiersEl.children) {
+    const n = row.querySelector(".books").children.length;
+    row.querySelector(".count").textContent = n === 1 ? "1 book" : `${n} books`;
+  }
 }
 
 function load(b) {
-  board = b; rev = b.rev; authed = !!b.authed;
+  loads++;
+  board = b; rev = b.rev; me = b.me; editable = !!b.editable;
   byId = new Map([...b.tiers.flatMap((t) => t.books), ...b.pool].map((x) => [x.id, x]));
   render();
 }
 
 const dirty = () => edits !== savedEdits;
 
-// force: take the server's board even over unsaved local moves (only after a 409 or a refused save).
+// force: take the server's board even over unsaved local moves (a new person, a 409 or a refused save).
 async function fetchBoard(force = false) {
-  const before = edits;
-  const r = await fetch("/api/board", { cache: "no-store", headers: HEADERS });
+  const before = edits, person = viewing;
+  const { r, body } = await api(`/api/board?person=${encodeURIComponent(person)}`);
   if (!r.ok) throw new Error(r.status);
-  const b = await r.json();
+  if (person !== viewing) return;
   if (!force && (edits !== before || dirty() || drag)) return;  // a local move happened meanwhile: keep it
   if (force) {
     savedEdits = edits; pending = false; clearTimeout(retryTimer);
     if (drag) endDrag(false);  // the board under the finger is being replaced: drop the drag
+    setStatus("");
   }
-  load(b);
+  load(body);
+}
+
+// ---- open tier ------------------------------------------------------------------------------
+function layoutTiers() {
+  for (const row of tiersEl.children) {
+    row.classList.toggle("expanded", row.dataset.tier === openTier);
+    row.classList.toggle("collapsed", openTier != null && row.dataset.tier !== openTier);
+  }
+  counts();
+  fitOpenTier();
+}
+
+// The open tier shows every book at once: shrink the covers until they all fit its space.
+function fitOpenTier() {
+  const row = openTier && tiersEl.querySelector(`.tier[data-tier="${openTier}"]`);
+  if (!row) return;
+  const c = row.querySelector(".books"), cs = getComputedStyle(c);
+  const gap = parseFloat(cs.columnGap) || 4;
+  const W = c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const H = c.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const n = Math.max(c.children.length, 1);
+  const maxW = Math.floor((tiersEl.querySelector(".tier:not(.expanded):not(.collapsed) .book, .pool .book")
+    ?.getBoundingClientRect().width) || 64);
+  let w = Math.max(maxW, 20);
+  for (; w > 14; w--) {
+    const cols = Math.max(1, Math.floor((W + gap) / (w + gap)));
+    if (Math.ceil(n / cols) * (w * 1.5 + gap) - gap <= H) break;
+  }
+  c.style.setProperty("--bw", `${w}px`);
+  c.style.setProperty("--bh", `${Math.floor(w * 1.5)}px`);
+}
+window.addEventListener("resize", fitOpenTier);
+
+function toggleTier(id) {
+  openTier = openTier === id ? null : id;
+  layoutTiers();
 }
 
 // ---- layout <-> DOM -------------------------------------------------------------------------
@@ -119,6 +264,7 @@ function changed() {
   for (const t of board.tiers) t.books = lay[t.id].map((id) => byId.get(id));
   board.pool = lay.pool.map((id) => byId.get(id));
   counts();
+  fitOpenTier();
   save();
 }
 
@@ -129,25 +275,27 @@ function setStatus(text, bad = false) {
 }
 
 async function save() {
+  if (!editable) return;
   if (saving) { pending = true; return; }
   saving = true; pending = false;
   clearTimeout(retryTimer);
-  const sending = edits;
+  const sending = edits, person = viewing, gen = loads;
+  let finished;
+  saveDone = new Promise((r) => { finished = r; });
   setStatus("Saving...");
   try {
-    const r = await fetch("/api/board", {
+    const { r, body } = await api(`/api/board?person=${encodeURIComponent(person)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", ...HEADERS },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rev, layout: layoutFromDom() }),
     });
-    const body = await r.json().catch(() => ({}));
     if (r.status === 409) {
       await fetchBoard(true);
       setStatus("Changed on another device, reloaded", true);
     } else if (!r.ok) {
       await fetchBoard(true);
-      setStatus(r.status === 403 ? "Read only here" : `Not saved (${body.error || r.status})`, true);
-    } else {
+      setStatus(`Not saved (${body.error || r.status})`, true);
+    } else if (gen === loads && person === viewing) {  // ignore an answer for a board since reloaded
       rev = body.rev; retryMs = 0; savedEdits = sending;
       setStatus(dirty() ? "Saving..." : "Saved");
     }
@@ -157,11 +305,12 @@ async function save() {
     retryTimer = setTimeout(() => { if (!saving) save(); }, retryMs);
   } finally {
     saving = false;
+    finished();
     if (pending) save();
   }
 }
 
-// ---- tap: title overlay --------------------------------------------------------------------
+// ---- tap: title overlay ---------------------------------------------------------------------
 function toggleInfo(id) {
   if (shown.has(id)) shown.delete(id); else shown.add(id);
   const el = document.querySelector(`.book[data-id="${id}"]`);
@@ -176,17 +325,22 @@ function containerAt(x, y) {
 }
 
 // ---- drag -----------------------------------------------------------------------------------
-let press = null;   // {el, id, x0, y0, touch, timer, moved}
+let press = null;   // {el, id, x0, y0, touch, inPool, timer, moved}
 let drag = null;    // {el, ghost, dx, dy, x, y, raf, id, before, touchLive}
 
+function wrapped(container) {
+  return container === poolEl || container.closest(".tier.expanded") != null;
+}
+
 function insertAt(container, x, y, el) {
-  // Tier rows are one line: only x counts. The tray wraps into lines, so a book comes after the
-  // pointer when it is on a lower line, or on the same line and right of the pointer.
-  const wrapped = container === poolEl;
+  // A one-line tier row: only x counts. The tray and an open tier wrap into lines, so a book comes
+  // after the pointer when it is on a lower line, or on the same line and right of the pointer.
+  const lines = wrapped(container);
   for (const c of container.children) {
     if (c === el) continue;
     const r = c.getBoundingClientRect();
-    const after = wrapped ? (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) : x < r.left + r.width / 2;
+    if (!r.width) break;  // a closed tier strip: drop at its end
+    const after = lines ? (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) : x < r.left + r.width / 2;
     if (after) {
       if (c.previousElementSibling !== el) container.insertBefore(el, c);
       return;
@@ -197,6 +351,7 @@ function insertAt(container, x, y, el) {
 
 function startDrag(x, y) {
   const el = press.el, r = el.getBoundingClientRect();
+  el.classList.remove("arming");
   const ghost = el.cloneNode(true);
   ghost.classList.add("ghost");
   ghost.style.width = `${r.width}px`; ghost.style.height = `${r.height}px`;
@@ -206,7 +361,7 @@ function startDrag(x, y) {
   drag = { el, ghost, dx: press.x0 - r.left, dy: press.y0 - r.top, x, y, raf: 0,
            id: press.id, before: JSON.stringify(layoutFromDom()), touchLive: false };
   clearTimeout(press.timer);
-  if (press.touch && navigator.vibrate) navigator.vibrate(8);
+  if (press.touch && navigator.vibrate) navigator.vibrate(10);
   moveDrag(x, y);
   drag.raf = requestAnimationFrame(autoScroll);
 }
@@ -222,7 +377,7 @@ function autoScroll() {
   // Held near the end of a row (or the top/bottom of the tray), it scrolls so a far spot can be reached.
   if (!drag) return;
   const c = containerAt(drag.x, drag.y);
-  if (c) {
+  if (c && !c.closest(".tier.expanded, .tier.collapsed")) {
     const r = c.getBoundingClientRect();
     if (c === poolEl) {
       if (drag.y < r.top + EDGE / 2) c.scrollTop -= SCROLL_STEP;
@@ -247,27 +402,36 @@ function endDrag(commit) {
 }
 
 function clearPress() {
-  if (press) clearTimeout(press.timer);
+  if (press) { clearTimeout(press.timer); press.el.classList.remove("arming"); }
   press = null;
 }
 
 document.addEventListener("pointerdown", (e) => {
+  const label = e.target.closest(".tier .label");
+  if (label) { if (!drag) toggleTier(label.parentElement.dataset.tier); return; }
   const el = e.target.closest(".book");
   if (!el || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
-  const touch = e.pointerType !== "mouse";
-  press = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, touch, timer: 0, moved: false };
-  if (touch && authed) press.timer = setTimeout(() => { if (press && !press.moved) startDrag(press.x0, press.y0); }, LONG_PRESS_MS);
+  const touch = e.pointerType !== "mouse", inPool = el.parentElement === poolEl;
+  press = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, touch, inPool, timer: 0, moved: false };
+  if (touch && editable) {
+    if (!inPool) el.classList.add("arming");
+    press.timer = setTimeout(() => { if (press && !press.moved) startDrag(press.x0, press.y0); },
+                             inPool ? HOLD_POOL_MS : HOLD_TIER_MS);
+  }
 });
 
 function pointerMove(x, y) {
   if (drag) { moveDrag(x, y); return; }
   if (!press) return;
-  let across = Math.abs(y - press.y0), along = Math.abs(x - press.x0);  // tier row: scrolls along x
-  if (press.el.parentElement === poolEl) [across, along] = [along, across];  // tray: scrolls along y
-  if (!authed) { if (Math.hypot(across, along) > TOUCH_SLOP) { press.moved = true; clearPress(); } return; }  // visitors only tap
-  if (!press.touch) { if (Math.hypot(across, along) > MOUSE_SLOP) startDrag(x, y); return; }
-  if (across > TOUCH_SLOP && across > along) startDrag(x, y);          // across the scroll: pick it up
-  else if (along > TOUCH_SLOP) { press.moved = true; clearPress(); }    // along it: the browser scrolls
+  const dx = Math.abs(x - press.x0), dy = Math.abs(y - press.y0);
+  if (!editable) { if (Math.hypot(dx, dy) > TOUCH_SLOP) { press.moved = true; clearPress(); } return; }
+  if (!press.touch) { if (Math.hypot(dx, dy) > MOUSE_SLOP) startDrag(x, y); return; }
+  if (press.inPool) {
+    if (dx > TOUCH_SLOP && dx > dy) startDrag(x, y);                  // sideways: pick it up
+    else if (dy > TOUCH_SLOP) { press.moved = true; clearPress(); }   // up/down: the tray scrolls
+  } else if (Math.hypot(dx, dy) > TOUCH_SLOP) {
+    press.moved = true; clearPress();                                // a placed book moves only after the hold
+  }
 }
 
 function pointerUp() {
@@ -279,7 +443,7 @@ function pointerUp() {
 document.addEventListener("pointermove", (e) => pointerMove(e.clientX, e.clientY));
 document.addEventListener("pointerup", pointerUp);
 document.addEventListener("pointercancel", () => {
-  // The browser took the gesture (a sideways scroll): put the book back, no save, no overlay.
+  // The browser took the gesture (a scroll): put the book back, no save, no overlay.
   // Mid-drag on touch with touch events flowing, those carry on instead.
   if (drag && !drag.touchLive) endDrag(false);
   else if (!drag) clearPress();
@@ -297,20 +461,28 @@ document.addEventListener("touchmove", (e) => {
 document.addEventListener("touchend", () => { if (drag && drag.touchLive) { clearPress(); endDrag(true); } });
 document.addEventListener("contextmenu", (e) => { if (e.target.closest(".book")) e.preventDefault(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && drag) endDrag(false);
+  if (e.key === "Escape") { if (drag) endDrag(false); closeMenu(); }
 });
 
 // A mouse wheel scrolls the tier row under it sideways (the tray scrolls up and down by itself).
 document.addEventListener("wheel", (e) => {
   const c = e.target.closest(".books");
-  if (!c || c === poolEl || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  if (!c || c === poolEl || c.closest(".tier.expanded") || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
   c.scrollLeft += e.deltaY;
   e.preventDefault();
 }, { passive: false });
 
 // ---- boot -----------------------------------------------------------------------------------
-fetchBoard().catch(() => setStatus("Could not load the board", true));
+(async () => {
+  try { await loadMe(); } catch { setStatus("Could not load", true); return; }
+  const wanted = decodeURIComponent(location.hash.slice(1));
+  viewing = people.some((p) => p.name === wanted) ? wanted : me || people[0]?.name;
+  if (!me && !sessionStorage.getItem("folio-just-looking")) showPicker();
+  const target = viewing;
+  viewing = null;
+  go(target);
+})();
 // Pick up changes made on another device when this tab comes back.
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !drag && !saving && !dirty()) fetchBoard().catch(() => {});
+  if (!document.hidden && viewing && !drag && !saving && !dirty()) fetchBoard().catch(() => {});
 });
