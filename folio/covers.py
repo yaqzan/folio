@@ -59,13 +59,22 @@ def openlibrary(title: str, author: str) -> tuple[str, str] | None:
     if not hit and short != title:
         time.sleep(PAUSE_S)
         hit = _openlibrary(short, author)
+    if not hit:
+        # Translated works are often filed under the original title (The Makioka Sisters is
+        # 細雪), which the title field misses but a keyword search over title + author finds.
+        time.sleep(PAUSE_S)
+        hit = _openlibrary(short, author, keyword=True)
     return hit
 
 
-def _openlibrary(title: str, author: str) -> tuple[str, str] | None:
-    q = {"title": title, "limit": "10", "fields": "title,author_name,cover_i,edition_count"}
-    if author:
-        q["author"] = author
+def _openlibrary(title: str, author: str, keyword: bool = False) -> tuple[str, str] | None:
+    q = {"limit": "10", "fields": "title,author_name,cover_i,edition_count"}
+    if keyword:
+        q["q"] = f"{title} {author}".strip()
+    else:
+        q["title"] = title
+        if author:
+            q["author"] = author
     data = json.loads(_get("https://openlibrary.org/search.json?" + urllib.parse.urlencode(q)))
     # The author is already a query filter here; re-checking names would drop works Open Library lists
     # under a native-script name (Natsume Soseki is filed as the kanji).

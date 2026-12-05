@@ -4,7 +4,8 @@
   When cleaning a pasted list: fix spelling of titles/authors (lookups need it), swap author-first
   lines, split merged lines, and tell the owner what changed.
 - Lookup order: Open Library `search.json?title=&author=` (most-printed work with a `cover_i`,
-  `-L.jpg`); on a miss, retried with the title before any colon; then Google Books
+  `-L.jpg`); on a miss, retried with the title before any colon, then as a keyword search
+  (`q=title author`: translations filed under the original title, e.g. 細雪); then Google Books
   `volumes?q=intitle:inauthor:` (thumbnail). Images under 1500 bytes are placeholders, not covers.
 - Open Library results are NOT re-checked against the author: the author is already a query
   filter, and it files Japanese authors under kanji (Soseki), which a name match would reject.
