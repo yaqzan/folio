@@ -1,0 +1,18 @@
+# Covers and the book list
+
+- `data/books.txt` (gitignored) is the owner's list as imported, one `Title | Author` per line.
+  When cleaning a pasted list: fix spelling of titles/authors (lookups need it), swap author-first
+  lines, split merged lines, and tell the owner what changed.
+- Lookup order: Open Library `search.json?title=&author=` (most-printed work with a `cover_i`,
+  `-L.jpg`); on a miss, retried with the title before any colon; then Google Books
+  `volumes?q=intitle:inauthor:` (thumbnail). Images under 1500 bytes are placeholders, not covers.
+- Open Library results are NOT re-checked against the author: the author is already a query
+  filter, and it files Japanese authors under kanji (Soseki), which a name match would reject.
+  Google results are checked (one shared name word).
+- Google Books without an API key 429s quickly from this machine. A 429 from Google only skips
+  Google for the rest of that run, and a miss is not stamped while a source was skipped, so the
+  next plain `covers` run asks again. Wait hours before re-running after a throttle.
+- Cached file name is `<book id>-<sha8>.<ext>`; the page URL carries the sha8, so covers are
+  served `immutable`.
+- A wrong cover: `py -3.11 -m folio cover <id> <image url | Open Library cover id>` (source
+  `manual`, never replaced by a lookup).

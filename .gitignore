@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+# Run state: the database and cached covers
+folio/state/
+ops/windows/logs/
+# Machine config (holds the tunnel UUID)
+ops/cloudflared-config.yml
+# The owner's own book list
+data/

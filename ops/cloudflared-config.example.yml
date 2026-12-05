@@ -1,0 +1,13 @@
+# Optional: publish Folio through a Cloudflare tunnel.
+# Copy to ops/cloudflared-config.yml (gitignored) and fill in your own tunnel:
+#   cloudflared tunnel create folio
+#   cloudflared tunnel route dns <tunnel-uuid> books.example.com
+#
+# Run: cloudflared tunnel --config ops/cloudflared-config.yml run folio
+tunnel: <tunnel-uuid>
+credentials-file: <path-to-your-.cloudflared>/<tunnel-uuid>.json
+
+ingress:
+  - hostname: books.example.com
+    service: http://127.0.0.1:5008
+  - service: http_status:404
