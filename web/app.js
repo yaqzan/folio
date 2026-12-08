@@ -149,14 +149,38 @@ async function go(name) {
 async function loadCompare() {
   const { r, body } = await api("/api/compare");
   if (!r.ok || viewing !== COMPARE) return;
-  const color = Object.fromEntries(body.tiers.map((t) => [t.id, t.color]));
-  const label = Object.fromEntries(body.tiers.map((t) => [t.id, t.label]));
+  compareData = body;
   $("title").textContent = "Shared books";
   document.title = "Compare - Folio";
-  $("compareNote").textContent = body.books.length
-    ? `${body.books.length} book${body.books.length === 1 ? "" : "s"} on two or more lists`
-    : "No book is on two lists yet.";
-  $("compareList").replaceChildren(...body.books.map((b) => {
+  renderCompare();
+}
+
+// "Ranked only" (on by default) drops tray entries, so a book shows only once two people have
+// placed it in a tier; the order is recomputed the way store.compare does it.
+let compareData = null;
+$("rankedOnly").addEventListener("change", () => { if (compareData) renderCompare(); });
+
+function renderCompare() {
+  const body = compareData;
+  const rankedOnly = $("rankedOnly").checked;
+  const color = Object.fromEntries(body.tiers.map((t) => [t.id, t.color]));
+  const label = Object.fromEntries(body.tiers.map((t) => [t.id, t.label]));
+  const order = Object.fromEntries(body.tiers.map((t, n) => [t.id, n]));
+  let books = body.books;
+  if (rankedOnly) {
+    const spread = (b) => {
+      const r = b.ranks.map((x) => order[x.tier]);
+      return r.length >= 2 ? Math.max(...r) - Math.min(...r) : -1;
+    };
+    books = books.map((b) => ({ ...b, ranks: b.ranks.filter((x) => x.tier) }))
+      .filter((b) => b.ranks.length >= 2)
+      .sort((a, b) => b.ranks.length - a.ranks.length || spread(b) - spread(a)
+        || a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
+  }
+  $("compareNote").textContent = books.length
+    ? `${books.length} book${books.length === 1 ? "" : "s"} ${rankedOnly ? "ranked by two or more people" : "on two or more lists"}`
+    : rankedOnly ? "No book is ranked by two people yet." : "No book is on two lists yet.";
+  $("compareList").replaceChildren(...books.map((b) => {
     const li = document.createElement("li");
     let pic;
     if (b.cover) { pic = document.createElement("img"); pic.src = b.cover; pic.alt = ""; pic.loading = "lazy"; pic.className = "cover"; }
@@ -172,10 +196,9 @@ async function loadCompare() {
       const p = document.createElement("span");
       p.className = "pill" + (x.tier ? "" : " unranked") + (x.person === body.me ? " me" : "");
       if (x.tier) p.style.background = color[x.tier];
-      p.append(x.person);
       const tier = document.createElement("b");
       tier.textContent = x.tier ? label[x.tier] : "-";
-      p.append(tier);
+      p.append(tier, x.person);
       p.title = x.tier ? `${x.person}: ${label[x.tier]}` : `${x.person}: not ranked yet`;
       pills.append(p);
     }

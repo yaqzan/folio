@@ -33,4 +33,5 @@ Tier rows scroll sideways; the unranked tray scrolls up and down. Swipe a tray b
 pick it up. A book already in a tier moves only after you hold it for half a second. Tap a tier's letter
 to open it and see all its books at once. On your own list, the search bar at the bottom suggests
 books as you type; tap one to add it to your tray. Compare, in the menu, lists every book two or more people
-have, with each person's tier as a coloured pill. Tap a cover to see its title and author; tap again to hide.
+have, with each person's tier as a coloured pill. It shows only books two or more people have ranked;
+untick "Ranked only" to include ones still in someone's tray. Tap a cover to see its title and author; tap again to hide.
