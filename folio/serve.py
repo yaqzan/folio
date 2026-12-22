@@ -21,6 +21,7 @@ import uuid
 from contextlib import closing
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import COVER_DIR, HOST, PORT, WEB_DIR, __version__, covers, store
@@ -31,6 +32,17 @@ DEVICE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 COOKIE = "folio_device"
 COOKIE_MAX_AGE = 10 * 365 * 24 * 3600
 MAX_BODY = 1_000_000
+
+
+def static_file(rel: str) -> Path | None:
+    """The file under web/ that `rel` names, or None. Checked by its text before the disk is
+    touched: on Windows a `C:` or `\\\\host\\share` path replaces WEB_DIR in the join, and resolving a
+    share makes the box offer its password hash to that host (security review 2026-12-22)."""
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") or "\\" in p or ":" in p or "\x00" in p for p in parts):
+        return None
+    f = (WEB_DIR / rel).resolve()
+    return f if WEB_DIR.resolve() in f.parents and f.is_file() else None
 
 
 class Server(ThreadingHTTPServer):
@@ -190,8 +202,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, path: str):
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
-        f = (WEB_DIR / rel).resolve()
-        if WEB_DIR.resolve() not in f.parents or not f.is_file():
+        f = static_file(rel)
+        if f is None:
             return self._send(404, b"not found", "text/plain")
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
