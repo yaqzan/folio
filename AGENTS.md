@@ -25,7 +25,7 @@ domain or personal list in tracked files.
   replaced files go to `folio/state/covers/replaced/`, never deleted). `cover ID URL|OLID`: the owner's pick, never replaced by a lookup.
 - `py -3.11 -m folio show --person NAME`: print a board with ids. `visitors [--saves]`: every device seen
   and every save with what it moved. `serve`: the site on :5008.
-- `py -3.11 -m unittest discover -s tests -t .`: tests (save path, name claims, migration, parser).
+- `py -3.11 -m unittest discover -s tests -t .`: tests (save path, name claims, parser).
 - `C:\Development\server.ps1 start|status|logs -Service folio`: server + tunnel.
   Task "Folio Watchdog" (`ops\windows\install-tasks.ps1 -Controller C:\Development\server.ps1`).
 
