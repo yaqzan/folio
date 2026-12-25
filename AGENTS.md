@@ -27,7 +27,8 @@ domain or personal list in tracked files.
   and every save with what it moved. `serve`: the site on :5008.
 - `py -3.11 -m unittest discover -s tests -t .`: tests (save path, name claims, parser).
 - `C:\Development\server.ps1 start|status|logs -Service folio`: server + tunnel.
-  Task "Folio Watchdog" (`ops\windows\install-tasks.ps1 -Controller C:\Development\server.ps1`).
+  This machine's shared "Sites Watchdog" task (`C:\Development\Spore\ops\sites_watchdog.ps1`) restarts them;
+  don't register `ops\windows\watchdog.ps1` here.
 
 ## Invariants
 
