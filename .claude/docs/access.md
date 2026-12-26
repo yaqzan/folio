@@ -21,6 +21,11 @@ ranking became the first person's board (`people add NAME --take-current`).
   Tested: a forged header with a claimed device's id gets 403.
 - Lost or reset phone: `py -3.11 -m folio people release NAME --apply` (board kept), then that
   person picks their name again.
+- `people rename OLD NEW --apply`: `person`, `rank` and `snapshot` move to the new name in one transaction; the device
+  lock and revision don't change. A page still open under the old name keeps saving, because an unknown `?person=`
+  falls back to the device's own name. `visit` keeps the name of the time.
+- `people remove NAME --apply`: the person row and ranks go to `folio/state/removed/<time>-<name>.json`, then both are
+  deleted. Books, covers, snapshots and the visit log stay. That phone is asked "Who are you?" again and can take a free name.
 - The server binds 127.0.0.1 only (the tunnel). No tailnet path any more.
 
 ## Safety net
@@ -29,6 +34,8 @@ ranking became the first person's board (`people add NAME --take-current`).
   current revision (409 if stale); every save is kept in `snapshot` (last 5000, with `person`).
 - Roll back: pick a `snapshot` row for the person, then `store.save_layout(conn, person,
   store.rev(conn, person), json.loads(row["layout"]))`.
+- Bring back a removed person: with `d = json.loads(<the file>)`, insert `d["person"]` into `person` as it is, then each
+  `d["rank"]` row's `book_id`, `tier_id`, `pos` into `rank` under that name. Set `device` to null if that phone has picked another name since.
 - The pre-people single board is still in `placement`, untouched; DB backups in `data/backups/`.
 
 ## The visit log (`visit`, never pruned)

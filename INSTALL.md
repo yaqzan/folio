@@ -79,8 +79,8 @@ py -3.11 -m folio people add Ana Ben
 py -3.11 -m folio import data/ana.txt --person Ana
 ```
 
-Spell names the way they should appear. Folio has no command to rename or remove a person. Put a name with a space in
-quotes, and don't use `Compare`, which is a page.
+Spell names the way they should appear. Put a name with a space in quotes, and don't use `Compare`, which is a page. To fix
+a name later, run `py -3.11 -m folio people rename Ana Anna --apply`. `people remove Ana --apply` takes someone out.
 
 The import is a dry run: it prints how it read every line. Look for titles cut at the word "by" or at a dash, and rewrite
 those lines with `|`. When it looks right, add them and start the server:
@@ -146,8 +146,8 @@ is down, and the tunnel too if `ops/cloudflared-config.yml` exists. **Ask user**
 powershell -ExecutionPolicy Bypass -File ops\windows\install-tasks.ps1
 ```
 
-It runs `python`, so `python --version` must say 3.11 or newer. If it doesn't, add `-Python <full path to python.exe>`. It
-expects port 5008.
+It runs `python`, so `python --version` must say 3.11 or newer. If it doesn't, add `-Python <full path to python.exe>`. If
+the server uses another port, add `-Port 5018`, and the watchdog checks and starts it there.
 
 **Check:** stop the server, wait six minutes, and http://127.0.0.1:5008/api/health answers again.
 `ops\windows\logs\watchdog.log` says what it did.

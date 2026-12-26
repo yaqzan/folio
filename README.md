@@ -68,6 +68,8 @@ unticking "Ranked only" adds books still waiting in someone's tray.
 | `people` | who exists, how much each has ranked, and which names are taken |
 | `people add Ana Ben` | adds people, each with an empty list |
 | `people release Ana --apply` | frees a name after a lost or reset phone; the list is kept |
+| `people rename Ana Anna --apply` | changes a name; the list and the phone that picked it stay |
+| `people remove Ana --apply` | deletes a person and their list, after saving a copy in `folio/state/removed/` |
 | `import FILE --person Ana --apply` | adds books to Ana's tray and leaves what she already ranked alone |
 | `remove FILE --person Ana --apply` | takes books off Ana's list |
 | `show --person Ana` | prints a list, with each book's id |
@@ -76,7 +78,7 @@ unticking "Ranked only" adds books still waiting in someone's tray.
 | `visitors --saves` | every device seen, and every change it made |
 | `serve` | runs the site |
 
-`import`, `remove` and `release` only show what they would do until you add `--apply`.
+`import`, `remove` and the last three `people` commands only show what they would do until you add `--apply`.
 
 A book list has one book per line: `Title | Author`. `Title by Author`, `Title - Author` and a bare `Title` work too. Use
 the `|` form when the title itself contains "by" or a dash.
@@ -114,3 +116,7 @@ tests/        py -3.11 -m unittest discover -s tests -t .
 
 I build this with coding agents. [AGENTS.md](AGENTS.md) is where they start, and the docs in `.claude/` are the project's
 memory.
+
+## License
+
+MIT

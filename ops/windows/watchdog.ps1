@@ -4,7 +4,7 @@
 # Probe cheaply FIRST, act only on pieces that are actually down. Two modes:
 #   -Controller <script>  hand restarts to your own service controller, called as
 #                         `<script> start -Service folio-api|folio-tunnel`
-#   (no controller)       start `python -m folio serve` and, when
+#   (no controller)       start `python -m folio serve` on -Port and, when
 #                         ops\cloudflared-config.yml exists, `cloudflared tunnel run`
 # Never capture controller output: its Start-Process children hold inherited
 # pipes open (the '| Out-Null' form once wedged a watchdog task for 8+ hours).
@@ -56,6 +56,7 @@ function Start-Piece {
         Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass',
             '-File', $Controller, 'start', '-Service', $Svc -WindowStyle Hidden -Wait
     } elseif ($Svc -eq 'folio-api') {
+        $env:FOLIO_PORT = "$Port"  # the server reads its port from here, so it starts where we probe
         Start-Process $Python -ArgumentList '-u', '-m', 'folio', 'serve' `
             -WorkingDirectory $Root -WindowStyle Hidden `
             -RedirectStandardOutput (Join-Path $LogDir 'app.log') -RedirectStandardError (Join-Path $LogDir 'app.err.log')

@@ -4,6 +4,9 @@ people                  who exists and which names are locked to a device
 people add NAME... [--take-current]   new people with no books (--take-current: the first one
                         gets the old single board, as it was)
 people release NAME [--apply]   unlock a name from its device (a lost or reset phone); board kept
+people rename OLD NEW [--apply]  same board and same phone under a new name
+people remove NAME [--apply]    delete a person and their board, after writing both to a file in
+                        folio/state/removed/ (books and covers stay)
 import FILE --person NAME [--apply]   add books to one person's tray, one per line: "Title | Author",
                         "Title by Author", "Title - Author" or just "Title". Dry run unless --apply.
                         Their existing books (and tiers) are never touched.
@@ -112,13 +115,64 @@ def cmd_cover(a) -> int:
     return 0
 
 
+def _held(conn, name: str) -> str:
+    """'40 books, 12 ranked, locked to a device' for the dry runs."""
+    r = conn.execute("SELECT device, (SELECT COUNT(*) FROM rank WHERE person=p.name) books, "
+                     "(SELECT COUNT(*) FROM rank WHERE person=p.name AND tier_id IS NOT NULL) ranked "
+                     "FROM person p WHERE name=?", (name,)).fetchone()
+    if not r:
+        raise store.ClaimError(f"no one called {name}")
+    return f"{r['books']} books, {r['ranked']} ranked, " + ("locked to a device" if r["device"] else "not picked yet")
+
+
+def _rename(conn, a) -> int:
+    if len(a.names) != 2:
+        print("rename takes two names: people rename OLD NEW", file=sys.stderr)
+        return 1
+    old, new = a.names
+    if not a.apply:
+        held = _held(conn, old)
+        store.check_new_name(conn, new)
+        print(f"{old} ({held}) would become {new}, with the same board and the same device. Dry run: add --apply.")
+        return 0
+    store.rename_person(conn, old, new)
+    print(f"renamed {old} to {new}")
+    return 0
+
+
+def _remove_person(conn, a) -> int:
+    if len(a.names) != 1:
+        print("remove one name at a time", file=sys.stderr)
+        return 1
+    name = a.names[0]
+    if not a.apply:
+        print(f"{name} ({_held(conn, name)}) and their board would be deleted, after a copy goes to {store.REMOVED_DIR}. "
+              f"Books and covers stay. Dry run: add --apply.")
+        return 0
+    out = store.remove_person(conn, name)
+    print(f"removed {name}; their board is saved in {out}")
+    return 0
+
+
 def cmd_people(a) -> int:
     conn = store.connect()
     if a.action == "add":
+        failed = 0
         for n, name in enumerate(a.names):
-            store.add_person(conn, name, take_current=a.take_current and n == 0)
+            try:
+                store.add_person(conn, name, take_current=a.take_current and n == 0)
+            except store.ClaimError as e:
+                print(f"not added: {e}", file=sys.stderr)
+                failed = 1
+                continue
             print(f"added {name}" + (" with the old board" if a.take_current and n == 0 else ""))
-        return 0
+        return failed
+    if a.action in ("rename", "remove"):
+        try:
+            return (_rename if a.action == "rename" else _remove_person)(conn, a)
+        except store.ClaimError as e:
+            print(e, file=sys.stderr)
+            return 1
     if a.action == "release":
         if len(a.names) != 1:
             print("release one name at a time", file=sys.stderr)
@@ -188,7 +242,7 @@ def cmd_visitors(a) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(prog="folio", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("people"); s.add_argument("action", nargs="?", choices=["list", "add", "release"], default="list")
+    s = sub.add_parser("people"); s.add_argument("action", nargs="?", choices=["list", "add", "release", "rename", "remove"], default="list")
     s.add_argument("names", nargs="*"); s.add_argument("--take-current", action="store_true")
     s.add_argument("--apply", action="store_true"); s.set_defaults(fn=cmd_people)
     s = sub.add_parser("import"); s.add_argument("file"); s.add_argument("--person", required=True)

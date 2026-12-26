@@ -98,6 +98,43 @@ class Claim(Base):
         self.assertEqual([p["claimed"] for p in store.people(self.c)], [True, False])
 
 
+class RenameAndRemove(Base):
+    def test_rename_keeps_the_board_the_device_and_the_undo(self):
+        """Rule (access.md): a name is locked to its device for good and every save can be rolled back. A rename
+        that missed a table would lose the board, the lock or the saved layouts without anyone noticing."""
+        a, b, c = self.ids
+        store.claim(self.c, "dev-1", "Ana")
+        store.save_layout(self.c, "Ana", store.rev(self.c, "Ana"), self.lay(S=[a, b], pool=[c]))
+        before, r0, ben = store.layout(self.c, "Ana"), store.rev(self.c, "Ana"), store.layout(self.c, "Ben")
+        for taken in ("Ben", "compare", " "):
+            with self.assertRaises(store.ClaimError):
+                store.rename_person(self.c, "Ana", taken)
+        store.rename_person(self.c, "Ana", "Anna")
+        self.assertEqual([p["name"] for p in store.people(self.c)], ["Anna", "Ben"])
+        self.assertEqual((store.layout(self.c, "Anna"), store.rev(self.c, "Anna")), (before, r0))
+        self.assertEqual(store.person_for(self.c, "dev-1"), "Anna")
+        self.assertEqual([r[0] for r in self.c.execute("SELECT DISTINCT person FROM snapshot")], ["Anna"])
+        self.assertEqual(store.layout(self.c, "Ben"), ben)
+
+    def test_remove_backs_up_all_it_deletes_and_nobody_else_is_touched(self):
+        """Rule: a destructive command backs up what it deletes."""
+        a, b, c = self.ids
+        store.claim(self.c, "dev-1", "Ana")
+        store.save_layout(self.c, "Ana", store.rev(self.c, "Ana"), self.lay(S=[a, b], pool=[c]))
+        person = dict(self.c.execute("SELECT * FROM person WHERE name='Ana'").fetchone())
+        ben = store.layout(self.c, "Ben")
+        no_folder = Path(self.tmp.name) / "t.sqlite"  # a file, so the backup can't be written
+        with self.assertRaises(OSError):
+            store.remove_person(self.c, "Ana", no_folder)
+        self.assertEqual(store.layout(self.c, "Ana")["S"], [a, b])  # no backup, no delete
+        saved = json.loads(store.remove_person(self.c, "Ana", Path(self.tmp.name) / "removed").read_text(encoding="utf-8"))
+        self.assertEqual(saved["person"], person)
+        self.assertEqual({(r["book_id"], r["tier_id"], r["pos"]) for r in saved["rank"]}, {(a, "S", 0), (b, "S", 1), (c, None, 0)})
+        self.assertEqual([p["name"] for p in store.people(self.c)], ["Ben"])
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM rank WHERE person='Ana'").fetchone()[0], 0)
+        self.assertEqual(store.layout(self.c, "Ben"), ben)
+
+
 class RetireTier(unittest.TestCase):
     def test_books_in_a_retired_tier_go_to_the_tray(self):
         with tempfile.TemporaryDirectory() as d:

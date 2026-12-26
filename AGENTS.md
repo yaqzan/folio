@@ -13,8 +13,9 @@ domain or personal list in tracked files.
 
 ## Commands
 
-- `py -3.11 -m folio people [add NAME... [--take-current] | release NAME [--apply]]`: list who
-  exists and which device holds each name; add people (no books yet); unlock a lost phone's name.
+- `py -3.11 -m folio people [add NAME... [--take-current] | release NAME | rename OLD NEW | remove NAME]`: list who
+  exists and which device holds each name; add people (no books yet); unlock a lost phone's name; rename (board and
+  device lock stay); remove (backed up to `folio/state/removed/`). The last three are dry runs without `--apply`.
 - `py -3.11 -m folio import FILE --person NAME [--apply]`: add books to one person's tray, one per
   line (`Title | Author`, also `Title by Author`, `Title - Author`, bare `Title`). Dry run by default.
   Their existing books and tiers are never touched; a book someone else has is shared (one cover).

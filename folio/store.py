@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import DB_PATH, STATE_DIR
 
+REMOVED_DIR = STATE_DIR / "removed"  # one file per removed person: all remove_person deletes
 POOL = "pool"  # the unranked tray; not a row in `tier`
 RESERVED_NAMES = {"compare"}  # page addresses (#compare); a person can't be called this
 SNAPSHOTS_KEPT = 5000
@@ -194,13 +195,20 @@ def person_for(conn, device: str) -> str | None:
     return r[0] if r else None
 
 
-def add_person(conn, name: str, take_current: bool = False) -> None:
-    """A new person with no books yet (give them a list with add_books), or (take_current) the
-    pre-people board copied as theirs, revision included."""
+def check_new_name(conn, name: str) -> None:
+    """ClaimError unless `name` is free for a new or renamed person."""
+    if not name.strip():
+        raise ClaimError("a name can't be blank")
     if name.strip().lower() in RESERVED_NAMES:
         raise ClaimError(f"{name} is a page in the app, pick another name")
     if conn.execute("SELECT 1 FROM person WHERE name=?", (name,)).fetchone():
         raise ClaimError(f"{name} already exists")
+
+
+def add_person(conn, name: str, take_current: bool = False) -> None:
+    """A new person with no books yet (give them a list with add_books), or (take_current) the
+    pre-people board copied as theirs, revision included."""
+    check_new_name(conn, name)
     sort = conn.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM person").fetchone()[0]
     start_rev = int(conn.execute("SELECT value FROM meta WHERE key='rev'").fetchone()[0]) if take_current else 0
     conn.execute("INSERT INTO person(name, sort, rev) VALUES (?,?,?)", (name, sort, start_rev))
@@ -237,6 +245,46 @@ def release(conn, name: str) -> str | None:
     conn.execute("UPDATE person SET device=NULL, claimed_at=NULL WHERE name=?", (name,))
     conn.commit()
     return row[0]
+
+
+def rename_person(conn, old: str, new: str) -> None:
+    """Same person, new name: board, revision, saved layouts and the device lock all stay theirs.
+    The visit log keeps the name each visit was made under."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("PRAGMA defer_foreign_keys = ON")  # rank points at person.name; both change before the commit
+        check_new_name(conn, new)
+        if not conn.execute("UPDATE person SET name=? WHERE name=?", (new, old)).rowcount:
+            raise ClaimError(f"no one called {old}")
+        conn.execute("UPDATE rank SET person=? WHERE person=?", (new, old))
+        conn.execute("UPDATE snapshot SET person=? WHERE person=?", (new, old))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def remove_person(conn, name: str, backup_dir: Path = REMOVED_DIR) -> Path:
+    """Delete a person and their board. The person row and every rank are written to a file in
+    `backup_dir` first; books, covers, saved layouts and the visit log stay. Returns that file."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM person WHERE name=?", (name,)).fetchone()
+        if not row:
+            raise ClaimError(f"no one called {name}")
+        ranks = conn.execute("SELECT r.book_id, r.tier_id, r.pos, b.title, b.author FROM rank r JOIN book b "
+                             "ON b.id=r.book_id WHERE r.person=? ORDER BY r.tier_id, r.pos", (name,)).fetchall()
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^\w-]+", "-", name)
+        out = backup_dir / f"{datetime.now():%Y%m%d-%H%M%S-%f}-{slug}.json"
+        out.write_text(json.dumps({"person": dict(row), "rank": [dict(r) for r in ranks]}, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        conn.execute("DELETE FROM person WHERE name=?", (name,))  # their ranks go with it (ON DELETE CASCADE)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return out
 
 
 # -- books and boards ---------------------------------------------------------------------------
